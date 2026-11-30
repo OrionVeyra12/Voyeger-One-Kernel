@@ -59,7 +59,7 @@ jobs:
           fi
           make O=out ARCH=arm64 olddefconfig
           grep -E "LITTLE_CPU_MASK|BIG_CPU_MASK" out/.config || true
-          make -j4 O=out ARCH=arm64 CC=clang LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip LDFLAGS_vmlinux="--thinlto-jobs=2" CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+          make -s -j4 O=out ARCH=arm64 CC=clang LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip LDFLAGS_vmlinux="--thinlto-jobs=2" CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-
 
       - name: Pack AnyKernel3
         run: |
