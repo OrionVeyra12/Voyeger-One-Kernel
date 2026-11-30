@@ -98,14 +98,14 @@ int ksu_lsm_hook(struct ksu_lsm_hook *hook)
     struct security_hook_list *selected_entry = NULL;
     struct lsm_static_call *selected_scall = NULL;
     void **selected_slot = NULL;
-    void *selected_origin = NULL;
+    void *selected_origin = head;
     size_t i;
 #else
     unsigned long heads_addr;
-    struct hlist_head *head;
+    struct list_head *head;
     struct security_hook_list *selected_entry = NULL;
     void **selected_slot = NULL;
-    void *selected_origin = NULL;
+    void *selected_origin = head;
 #endif
 
     if (!hook || !hook->replacement)
@@ -288,13 +288,13 @@ int ksu_lsm_hook(struct ksu_lsm_hook *hook)
         pr_warn("lookup head size failed");
     }
 
-    head = (struct hlist_head *)heads_addr;
-    struct hlist_head *head_end = (struct hlist_head *)(heads_addr + heads_size);
+    head = (struct list_head *)heads_addr;
+    struct list_head *head_end = (struct list_head *)(heads_addr + heads_size);
     pr_info("heads_addr 0x%lx head_offset 0x%lx heads_size %ld hook_offset 0x%lx\n", (unsigned long)heads_addr,
             hook->head_offset, heads_size, hook->hook_offset);
 
     for (; head < head_end; head++) {
-        hlist_for_each_entry (entry, head, list) {
+        list_for_each_entry (entry, head, list) {
             void **slot = (void **)((char *)entry + hook->hook_offset);
             void *current_origin = READ_ONCE(*slot);
             int j;
@@ -320,13 +320,13 @@ int ksu_lsm_hook(struct ksu_lsm_hook *hook)
         if (selected_entry) {
             if (hook->offset) {
                 head += hook->offset;
-                if (head < (struct hlist_head *)heads_addr || head >= head_end) {
+                if (head < (struct list_head *)heads_addr || head >= head_end) {
                     pr_err("invalid offset\n");
                     ret = -EINVAL;
                     goto out_unlock;
                 }
                 // just check if already hooked
-                hlist_for_each_entry (entry, head, list) {
+                list_for_each_entry (entry, head, list) {
                     void **slot = (void **)((char *)entry + hook->hook_offset);
                     void *current_origin = READ_ONCE(*slot);
                     if (current_origin == hook->replacement) {
@@ -334,19 +334,19 @@ int ksu_lsm_hook(struct ksu_lsm_hook *hook)
                         goto out_unlock;
                     }
                 }
-                if (head->next) {
-                    selected_entry = hlist_entry(head->next, struct security_hook_list, list);
+                if (!list_empty(head)) {
+                    selected_entry = list_entry(head->next, struct security_hook_list, list);
                     selected_slot = (void **)((char *)selected_entry + hook->hook_offset);
                     selected_origin = *selected_slot;
                 } else {
                     selected_entry = &hook->list;
                     hook->list.head = head;
-                    hook->list.list.next = NULL;
+                    hook->list.list.next = head;
                     hook->list.list.prev = head;
                     hook->list.lsm = "ksu";
                     *(void **)((char *)selected_entry + hook->hook_offset) = hook->replacement;
                     selected_slot = (void **)&head->next;
-                    selected_origin = NULL;
+                    selected_origin = head;
                 }
             }
             break;
