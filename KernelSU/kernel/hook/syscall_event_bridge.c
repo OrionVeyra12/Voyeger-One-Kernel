@@ -1,3 +1,4 @@
+#include <linux/uaccess.h>
 #include "linux/compiler.h"
 #include "linux/cred.h"
 #include "linux/jump_label.h"
