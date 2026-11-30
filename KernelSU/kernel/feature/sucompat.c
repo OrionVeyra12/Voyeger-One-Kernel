@@ -1,3 +1,6 @@
+#ifndef strncpy_from_user_nofault
+#define strncpy_from_user_nofault strncpy_from_user
+#endif
 #include "linux/file.h"
 #include "linux/fcntl.h"
 #include "linux/namei.h"
