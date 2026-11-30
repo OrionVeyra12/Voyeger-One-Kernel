@@ -76,12 +76,14 @@ bool getenforce()
 /*
  * get the subjective security ID of the current task
  */
+#if 0 /* defined in objsec.h */
 static inline u32 current_sid(void)
 {
 	const struct task_security_struct *tsec = current_security();
 
 	return tsec->sid;
 }
+#endif
 #endif
 
 bool is_ksu_domain()
