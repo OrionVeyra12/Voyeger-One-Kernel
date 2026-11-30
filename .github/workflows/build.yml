@@ -4,7 +4,7 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
       - name: Allocate 16GB Swap
         run: |
@@ -21,11 +21,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y bc bison build-essential ccache clang lld llvm curl flex git libelf-dev libssl-dev python3 zip gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi binutils-aarch64-linux-gnu binutils-arm-linux-gnueabi
 
-      - name: Setup AOSP Clang 14
+      - name: Setup Ubuntu Clang 12
         run: |
-          rm -rf clang
-          git clone --depth=1 https://gitlab.com/ThankYouMario/android_prebuilts_clang-r450784d.git clang
-          echo "$PWD/clang/bin" >> $GITHUB_PATH
+          sudo apt-get update && sudo apt-get install -y clang-12 lld-12 llvm-12
+          for t in clang clang++ ld.lld llvm-ar llvm-nm llvm-objcopy llvm-objdump llvm-strip llvm-readelf llvm-as; do [ -f "/usr/bin/${t}-12" ] && sudo ln -sf "/usr/bin/${t}-12" "/usr/local/bin/${t}"; done
           clang --version
       - name: Configure and Compile
         run: |
