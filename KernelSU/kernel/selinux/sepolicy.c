@@ -1,3 +1,4 @@
+#include <linux/flex_array.h>
 #include <linux/gfp.h>
 #include <linux/printk.h>
 #include <linux/slab.h>
@@ -524,43 +525,15 @@ static bool add_filename_trans(struct policydb *db, const char *s,
 		return false;
 	}
 
-	struct filename_trans_key key;
-	key.ttype = tgt->value;
-	key.tclass = cls->value;
-	key.name = (char *)o;
-
-	struct filename_trans_datum *last = NULL;
-
-	struct filename_trans_datum *trans =
-		policydb_filenametr_search(db, &key);
-	while (trans) {
-		if (ebitmap_get_bit(&trans->stypes, src->value - 1)) {
-			// Duplicate, overwrite existing data and return
-			trans->otype = def->value;
-			return true;
-		}
-		if (trans->otype == def->value)
-			break;
-		last = trans;
-		trans = trans->next;
-	}
-
-	if (trans == NULL) {
-		trans = (struct filename_trans_datum *)kcalloc(sizeof(*trans),
-							       1, GFP_ATOMIC);
-		struct filename_trans_key *new_key =
-			(struct filename_trans_key *)kmalloc(sizeof(*new_key),
-							     GFP_ATOMIC);
-		*new_key = key;
-		new_key->name = kstrdup(key.name, GFP_ATOMIC);
-		trans->next = last;
-		trans->otype = def->value;
-		hashtab_insert(&db->filename_trans, new_key, trans,
-			       filenametr_key_params);
-	}
-
-	db->compat_filename_trans_count++;
-	return ebitmap_set_bit(&trans->stypes, src->value - 1, 1) == 0;
+	struct filename_trans key = { .stype = src->value, .ttype = tgt->value, .tclass = cls->value, .name = o };
+struct filename_trans_datum *d = hashtab_search(db->filename_trans, &key);
+if (d) { d->otype = def->value; return true; }
+struct filename_trans *nk = kmalloc(sizeof(*nk), GFP_ATOMIC);
+d = kmalloc(sizeof(*d), GFP_ATOMIC);
+if (!nk || !d) { kfree(nk); kfree(d); return false; }
+*nk = key; nk->name = kstrdup(o, GFP_ATOMIC); d->otype = def->value;
+if (!nk->name || hashtab_insert(db->filename_trans, nk, d)) { kfree(nk->name); kfree(nk); kfree(d); return false; }
+return ebitmap_set_bit(&db->filename_trans_ttypes, tgt->value, 1) == 0;
 }
 
 static bool add_genfscon(struct policydb *db, const char *fs_name,
@@ -569,7 +542,7 @@ static bool add_genfscon(struct policydb *db, const char *fs_name,
 	return false;
 }
 
-static void *ksu_realloc(void *old, size_t new_size, size_t old_size)
+static __maybe_unused void *ksu_realloc(void *old, size_t new_size, size_t old_size)
 {
 	// we can't use krealloc, because it may be read-only
 	void *new = kzalloc(new_size, GFP_ATOMIC);
@@ -616,44 +589,24 @@ static bool add_type(struct policydb *db, const char *type_name, bool attr)
 		return false;
 	}
 
-	struct ebitmap *new_type_attr_map_array =
-		ksu_realloc(db->type_attr_map_array,
-			    value * sizeof(struct ebitmap),
-			    (value - 1) * sizeof(struct ebitmap));
-
-	if (!new_type_attr_map_array) {
-		pr_err("add_type: alloc type_attr_map_array failed\n");
-		return false;
-	}
-
-	struct type_datum **new_type_val_to_struct =
-		ksu_realloc(db->type_val_to_struct,
-			    sizeof(*db->type_val_to_struct) * value,
-			    sizeof(*db->type_val_to_struct) * (value - 1));
-
-	if (!new_type_val_to_struct) {
-		pr_err("add_type: alloc type_val_to_struct failed\n");
-		return false;
-	}
-
-	char **new_val_to_name_types =
-		ksu_realloc(db->sym_val_to_name[SYM_TYPES],
-			    sizeof(char *) * value,
-			    sizeof(char *) * (value - 1));
-	if (!new_val_to_name_types) {
-		pr_err("add_type: alloc val_to_name failed\n");
-		return false;
-	}
-
-	db->type_attr_map_array = new_type_attr_map_array;
-	ebitmap_init(&db->type_attr_map_array[value - 1]);
-	ebitmap_set_bit(&db->type_attr_map_array[value - 1], value - 1, 1);
-
-	db->type_val_to_struct = new_type_val_to_struct;
-	db->type_val_to_struct[value - 1] = type;
-
-	db->sym_val_to_name[SYM_TYPES] = new_val_to_name_types;
-	db->sym_val_to_name[SYM_TYPES][value - 1] = key;
+	struct flex_array *na = flex_array_alloc(sizeof(struct ebitmap), value, GFP_ATOMIC | __GFP_ZERO);
+struct flex_array *nt = flex_array_alloc(sizeof(struct type_datum *), value, GFP_ATOMIC | __GFP_ZERO);
+struct flex_array *nn = flex_array_alloc(sizeof(char *), value, GFP_ATOMIC | __GFP_ZERO);
+if (!na || !nt || !nn) return false;
+u32 ksu_idx;
+for (ksu_idx = 0; ksu_idx < value - 1; ksu_idx++) {
+void *oa = flex_array_get(db->type_attr_map_array, ksu_idx);
+void *ot = flex_array_get_ptr(db->type_val_to_struct_array, ksu_idx);
+void *on = flex_array_get_ptr(db->sym_val_to_name[SYM_TYPES], ksu_idx);
+if (oa) flex_array_put(na, ksu_idx, oa, GFP_ATOMIC | __GFP_ZERO);
+if (ot) flex_array_put_ptr(nt, ksu_idx, ot, GFP_ATOMIC | __GFP_ZERO);
+if (on) flex_array_put_ptr(nn, ksu_idx, on, GFP_ATOMIC | __GFP_ZERO);
+}
+struct ebitmap neb; ebitmap_init(&neb); ebitmap_set_bit(&neb, value - 1, 1);
+flex_array_put(na, value - 1, &neb, GFP_ATOMIC | __GFP_ZERO);
+flex_array_put_ptr(nt, value - 1, type, GFP_ATOMIC | __GFP_ZERO);
+flex_array_put_ptr(nn, value - 1, key, GFP_ATOMIC | __GFP_ZERO);
+db->type_attr_map_array = na; db->type_val_to_struct_array = nt; db->sym_val_to_name[SYM_TYPES] = nn;
 
 	int i;
 	for (i = 0; i < db->p_roles.nprim; ++i) {
@@ -696,7 +649,7 @@ static bool set_type_state(struct policydb *db, const char *type_name,
 static void add_typeattribute_raw(struct policydb *db, struct type_datum *type,
 				  struct type_datum *attr)
 {
-	struct ebitmap *sattr = &db->type_attr_map_array[type->value - 1];
+	struct ebitmap *sattr = ((struct ebitmap *)flex_array_get(db->type_attr_map_array, type->value - 1));
 	ebitmap_set_bit(sattr, attr->value - 1, 1);
 
 	struct hashtab_node *node;
