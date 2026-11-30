@@ -214,6 +214,7 @@ static int ksu_wrapper_flock(struct file *fp, int arg1, struct file_lock *fl)
     return -EINVAL;
 }
 
+#if 0
 static ssize_t ksu_wrapper_splice_write(struct pipe_inode_info *pii, struct file *fp, loff_t *off, size_t sz,
                                         unsigned int arg1)
 {
@@ -224,7 +225,9 @@ static ssize_t ksu_wrapper_splice_write(struct pipe_inode_info *pii, struct file
     }
     return -EINVAL;
 }
+#endif
 
+#if 0
 #if 0
 static ssize_t ksu_wrapper_splice_read(struct file *fp, loff_t *off, struct pipe_inode_info *pii, size_t sz,
                                        unsigned int arg1)
@@ -236,6 +239,7 @@ static ssize_t ksu_wrapper_splice_read(struct file *fp, loff_t *off, struct pipe
     }
     return -EINVAL;
 }
+#endif
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0)
 void ksu_wrapper_splice_eof(struct file *fp)
@@ -402,8 +406,12 @@ static struct ksu_file_wrapper *ksu_create_file_wrapper(struct file *fp)
     p->ops.get_unmapped_area = fp->f_op->get_unmapped_area ? ksu_wrapper_get_unmapped_area : NULL;
     p->ops.check_flags = fp->f_op->check_flags;
     p->ops.flock = fp->f_op->flock ? ksu_wrapper_flock : NULL;
+#if 0
     p->ops.splice_write = fp->f_op->splice_write ? ksu_wrapper_splice_write : NULL;
+#endif
+#if 0
     p->ops.splice_read = fp->f_op->splice_read ? ksu_wrapper_splice_read : NULL;
+#endif
     p->ops.setlease = fp->f_op->setlease ? ksu_wrapper_setlease : NULL;
     p->ops.fallocate = fp->f_op->fallocate ? ksu_wrapper_fallocate : NULL;
     p->ops.show_fdinfo = fp->f_op->show_fdinfo ? ksu_wrapper_show_fdinfo : NULL;
