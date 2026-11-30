@@ -6,6 +6,13 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
+      - name: Allocate 16GB Swap Memory
+        run: |
+          sudo fallocate -l 16G /mnt/voyeger_swap
+          sudo chmod 600 /mnt/voyeger_swap
+          sudo mkswap /mnt/voyeger_swap
+          sudo swapon /mnt/voyeger_swap
+
       - name: Checkout Source
         uses: actions/checkout@v4
 
@@ -24,25 +31,19 @@ jobs:
             "https://github.com/ThankYouMario/android_prebuilts_clang-standalone -b 14"; do
             URL=$(echo "$repo" | awk '{print $1}')
             BR=$(echo "$repo" | awk '{print $3}')
-            echo "Trying $URL ($BR)..."
             rm -rf clang
             if git clone --depth=1 -b "$BR" "$URL" clang && [ -x clang/bin/clang ]; then
-              echo "SDLLVM/Clang siap: $URL ($BR)"
               echo "$PWD/clang/bin" >> $GITHUB_PATH
               break
             fi
           done
-          clang --version || true
 
       - name: Configure & Compile Voyeger-One
         run: |
           export LOCALVERSION=""
           DEF=$(find arch/arm64/configs -type f \( -name "*joyeuse*defconfig" -o -name "*miatoll*defconfig" \) | sed "s|arch/arm64/configs/||" | sort | head -n 1)
           [ -z "$DEF" ] && DEF=$(find arch/arm64/configs -type f -name "cust_defconfig" | sed "s|arch/arm64/configs/||" | head -n 1)
-          [ -z "$DEF" ] && DEF=$(find arch/arm64/configs -type f -name "*atoll-perf*defconfig" | sed "s|arch/arm64/configs/||" | head -n 1)
-          [ -z "$DEF" ] && DEF=$(find arch/arm64/configs -type f \( -name "*atoll*defconfig" -o -name "*sm6250*defconfig" \) | sed "s|arch/arm64/configs/||" | head -n 1)
-          echo "Using defconfig: $DEF"
-          [ -n "$DEF" ] || { find arch/arm64/configs -type f; exit 1; }
+          [ -z "$DEF" ] && DEF=$(find arch/arm64/configs -type f -name "*atoll*defconfig" | sed "s|arch/arm64/configs/||" | head -n 1)
           make O=out ARCH=arm64 "$DEF"
           ./scripts/config --file out/.config \
             --set-str CONFIG_LOCALVERSION "-Voyeger-One" \
@@ -56,14 +57,14 @@ jobs:
             -e CONFIG_LTO -e CONFIG_LTO_CLANG -e CONFIG_THINLTO \
             -d CONFIG_HZ_100 -d CONFIG_HZ_250 -d CONFIG_HZ_1000 -e CONFIG_HZ_300 \
             -e CONFIG_MQ_IOSCHED_KYBER -e CONFIG_MQ_IOSCHED_DEADLINE \
-            -e CONFIG_TCP_CONG_ADVANCED -e CONFIG_TCP_CONG_BBR -e CONFIG_DEFAULT_BBR
-          if grep -q 'CONFIG_LITTLE_CPU_MASK=""' out/.config || ! grep -q 'CONFIG_LITTLE_CPU_MASK=0x' out/.config; then
-            ./scripts/config --file out/.config --set-val CONFIG_LITTLE_CPU_MASK 0x3f --set-val CONFIG_BIG_CPU_MASK 0xc0
-          fi
-          yes "" | make O=out ARCH=arm64 oldconfig
-          make -j$(nproc) O=out ARCH=arm64 \
+            -e CONFIG_TCP_CONG_ADVANCED -e CONFIG_TCP_CONG_BBR -e CONFIG_DEFAULT_BBR \
+            --set-val CONFIG_LITTLE_CPU_MASK 0x3f \
+            --set-val CONFIG_BIG_CPU_MASK 0xc0
+          make O=out ARCH=arm64 olddefconfig
+          make -j4 O=out ARCH=arm64 \
             CC=clang LD=ld.lld AR=llvm-ar NM=llvm-nm \
             OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip \
+            LDFLAGS_vmlinux="--thinlto-jobs=2" \
             CLANG_TRIPLE=aarch64-linux-gnu- \
             CROSS_COMPILE=aarch64-linux-gnu- \
             CROSS_COMPILE_ARM32=arm-linux-gnueabi-
