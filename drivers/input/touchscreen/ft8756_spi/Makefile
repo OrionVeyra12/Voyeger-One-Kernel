@@ -12,3 +12,4 @@ obj-$(CONFIG_TOUCHSCREEN_FTS_SPI) +=  focaltech_point_report_check.o
 obj-$(CONFIG_TOUCHSCREEN_FTS_SPI) +=  focaltech_spi.o
 
 obj-$(CONFIG_TOUCHSCREEN_FTS_SPI) +=  focaltech_flash.o
+ccflags-y += -I$(srctree)/drivers/input/touchscreen/ft8756_spi
