@@ -437,6 +437,7 @@ static const struct dentry_operations ksu_file_wrapper_d_ops = { .d_dname = ksu_
 // Borrow kernel's anon_inode_mnt, so that we don't need to mount one by ourselves.
 static struct vfsmount *anon_inode_mnt __read_mostly;
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 19, 0)
 static struct inode *ksu_anon_inode_make_secure_inode(const char *name, const struct inode *context_inode)
 {
     struct inode *inode;
@@ -459,9 +460,15 @@ static struct inode *ksu_anon_inode_make_secure_inode(const char *name, const st
     return inode;
 }
 
+#endif
+
 static struct file *ksu_anon_inode_create_getfile_compat(const char *name, const struct file_operations *fops,
                                                          void *priv, int flags, const struct inode *context_inode)
 {
+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 19, 0)
+	(void)context_inode;
+	return anon_inode_getfile(name, fops, priv, flags);
+#else
     struct inode *inode;
     struct file *file;
 
@@ -489,6 +496,7 @@ err_iput:
 err:
     module_put(fops->owner);
     return file;
+#endif
 }
 #endif
 
