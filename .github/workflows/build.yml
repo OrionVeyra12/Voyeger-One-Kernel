@@ -1,0 +1,87 @@
+name: Build Voyeger-One Kernel
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Source
+        uses: actions/checkout@v4
+
+      - name: Install Build Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison build-essential ccache curl flex git libelf-dev libssl-dev python3 zip
+
+      - name: Download SDLLVM 12 & GCC Binutils
+        run: |
+          git clone --depth=1 https://github.com/ThankYouMario/android_prebuilts_clang-standalone -b 12.0 clang || git clone --depth=1 https://github.com/ThankYouMario/android_prebuilts_clang-standalone -b 12.1 clang
+          git clone --depth=1 https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-android-4.9 gcc64
+          git clone --depth=1 https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_arm_arm-linux-androideabi-4.9 gcc32
+
+      - name: Configure & Compile Voyeger-One
+        run: |
+          export PATH="$PWD/clang/bin:$PWD/gcc64/bin:$PWD/gcc32/bin:$PATH"
+          export LOCALVERSION=""
+          DEF=$(find arch/arm64/configs -name "*miatoll*defconfig" -o -name "*joyeuse*defconfig" | sed "s|arch/arm64/configs/||" | head -n 1)
+          echo "Using defconfig: $DEF"
+          make O=out ARCH=arm64 "$DEF"
+          ./scripts/config --file out/.config \
+            --set-str CONFIG_LOCALVERSION "-Voyeger-One" \
+            -d CONFIG_LOCALVERSION_AUTO \
+            -e CONFIG_DRM_MSM_KCAL_CTRL \
+            -e CONFIG_DEBUG_KERNEL -e CONFIG_KALLSYMS -e CONFIG_KALLSYMS_ALL \
+            -e CONFIG_KPROBES -e CONFIG_KRETPROBES -e CONFIG_KPROBE_EVENTS \
+            -e CONFIG_EXT4_FS -e CONFIG_KSU \
+            -d CONFIG_KSU_DEBUG -d CONFIG_KSU_DISABLE_MANAGER -d CONFIG_KSU_DISABLE_POLICY \
+            -e CONFIG_OVERLAY_FS \
+            -e CONFIG_LTO -e CONFIG_LTO_CLANG -e CONFIG_THINLTO \
+            -d CONFIG_HZ_100 -d CONFIG_HZ_250 -d CONFIG_HZ_1000 -e CONFIG_HZ_300 \
+            -e CONFIG_MQ_IOSCHED_KYBER -e CONFIG_MQ_IOSCHED_DEADLINE \
+            -e CONFIG_TCP_CONG_ADVANCED -e CONFIG_TCP_CONG_BBR -e CONFIG_DEFAULT_BBR
+          make O=out ARCH=arm64 olddefconfig
+          make -j$(nproc) O=out ARCH=arm64 \
+            CC=clang LD=ld.lld AR=llvm-ar NM=llvm-nm \
+            OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip \
+            CLANG_TRIPLE=aarch64-linux-gnu- \
+            CROSS_COMPILE=aarch64-linux-android- \
+            CROSS_COMPILE_ARM32=arm-linux-androideabi-
+
+      - name: Pack AnyKernel3 (miatoll + blk_mq)
+        run: |
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git ak3
+          for img in Image.gz-dtb Image.gz dtb.img dtbo.img; do
+            [ -f "out/arch/arm64/boot/$img" ] && cp "out/arch/arm64/boot/$img" ak3/
+          done
+          cat << 'AKEOF' > ak3/anykernel.sh
+          properties() { '
+          kernel.string=Voyeger-One Kernel by OrionVeyra12
+          do.devicecheck=1
+          do.modules=0
+          do.systemless=1
+          do.cleanup=1
+          do.cleanuponabort=0
+          device.name1=joyeuse
+          device.name2=miatoll
+          device.name3=curtana
+          device.name4=excalibur
+          device.name5=gram
+          supported.versions=11 - 15
+          '; }
+          block=/dev/block/bootdevice/by-name/boot;
+          is_slot_device=0;
+          ramdisk_compression=auto;
+          . tools/ak3-core.sh;
+          dump_boot;
+          patch_cmdline "scsi_mod.use_blk_mq" "scsi_mod.use_blk_mq=1";
+          write_boot;
+          AKEOF
+          chmod 755 ak3/anykernel.sh
+          cd ak3 && zip -r9 ../Voyeger-One-SDLLVM-Final.zip * -x .git README.md
+
+      - name: Upload Kernel ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: Voyeger-One-SDLLVM-Final
+          path: Voyeger-One-SDLLVM-Final.zip
