@@ -9,22 +9,36 @@ jobs:
       - name: Checkout Source
         uses: actions/checkout@v4
 
-      - name: Install Build Tools
+      - name: Install Build Tools & Binutils
         run: |
           sudo apt-get update
-          sudo apt-get install -y bc bison build-essential ccache curl flex git libelf-dev libssl-dev python3 zip
+          sudo apt-get install -y bc bison build-essential ccache clang lld llvm curl flex git libelf-dev libssl-dev python3 zip gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi binutils-aarch64-linux-gnu binutils-arm-linux-gnueabi
 
-      - name: Download SDLLVM 12 & GCC Binutils
+      - name: Setup SDLLVM 12 Toolchain
         run: |
-          if ! git clone --depth=1 -b 12 https://github.com/ThankYouMario/android_prebuilts_clang-standalone clang; then
-            mkdir -p clang && curl -sL https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-r416183b.tar.gz | tar -xz -C clang
+          set +e
+          for repo in \
+            "https://github.com/ZyCromerZ/SDClang -b 12.1.6" \
+            "https://github.com/ZyCromerZ/SDClang -b 12.1.2" \
+            "https://github.com/Nicklas373/sdclang -b 12.1" \
+            "https://github.com/ThankYouMario/android_prebuilts_clang-standalone -b 14"; do
+            URL=$(echo "$repo" | awk '{print $1}')
+            BR=$(echo "$repo" | awk '{print $3}')
+            echo "Trying $URL ($BR)..."
+            rm -rf clang
+            if git clone --depth=1 -b "$BR" "$URL" clang && [ -x clang/bin/clang ]; then
+              echo "SDLLVM/Clang siap: $URL ($BR)"
+              echo "$PWD/clang/bin" >> $GITHUB_PATH
+              break
+            fi
+          done
+          if [ ! -x clang/bin/clang ]; then
+            echo "Menggunakan Clang + LLD bawaan Ubuntu sebagai cadangan"
           fi
-          git clone --depth=1 -b lineage-19.1 https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-android-4.9 gcc64
-          git clone --depth=1 -b lineage-19.1 https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_arm_arm-linux-androideabi-4.9 gcc32
+          clang --version || true
 
       - name: Configure & Compile Voyeger-One
         run: |
-          export PATH="$PWD/clang/bin:$PWD/gcc64/bin:$PWD/gcc32/bin:$PATH"
           export LOCALVERSION=""
           DEF=$(find arch/arm64/configs -type f \( -name "*miatoll*defconfig" -o -name "*joyeuse*defconfig" -o -name "*atoll*defconfig" -o -name "*sm6250*defconfig" \) | sed "s|arch/arm64/configs/||" | head -n 1)
           echo "Using defconfig: $DEF"
@@ -44,13 +58,12 @@ jobs:
             -e CONFIG_MQ_IOSCHED_KYBER -e CONFIG_MQ_IOSCHED_DEADLINE \
             -e CONFIG_TCP_CONG_ADVANCED -e CONFIG_TCP_CONG_BBR -e CONFIG_DEFAULT_BBR
           make O=out ARCH=arm64 olddefconfig
-          [ -x clang/bin/ld.lld ] && LD_BIN="ld.lld" || LD_BIN="aarch64-linux-android-ld"
           make -j$(nproc) O=out ARCH=arm64 \
-            CC=clang LD="$LD_BIN" AR=llvm-ar NM=llvm-nm \
+            CC=clang LD=ld.lld AR=llvm-ar NM=llvm-nm \
             OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip \
             CLANG_TRIPLE=aarch64-linux-gnu- \
-            CROSS_COMPILE=aarch64-linux-android- \
-            CROSS_COMPILE_ARM32=arm-linux-androideabi-
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi-
 
       - name: Pack AnyKernel3 (miatoll + blk_mq)
         run: |
