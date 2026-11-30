@@ -1,3 +1,5 @@
+#include <asm/ptrace.h>
+typedef asmlinkage long (*syscall_fn_t)(const struct pt_regs *);
 #ifndef __KSU_H_KSU_SYSCALL_HOOK
 #define __KSU_H_KSU_SYSCALL_HOOK
 #include <asm/syscall.h>
