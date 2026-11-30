@@ -21,16 +21,16 @@ struct watch_dir {
 
 static struct fsnotify_group *g;
 
-#undef handle_inode_event
 static int ksu_handle_event(struct fsnotify_group *group, struct inode *inode, struct fsnotify_mark *inode_mark, struct fsnotify_mark *vfsmount_mark, u32 mask, const void *data, int data_type, const unsigned char *file_name, u32 cookie, struct fsnotify_iter_info *iter_info)
 {
+	if (!file_name) return 0;
 	if (!file_name)
 		return 0;
 	if (mask & FS_ISDIR)
 		return 0;
-	if (strlen(file_name) == 13 && !memcmp(file_name, "packages.list", 13)) {
-		pr_info("packages.list detected: %d
-", mask);
+	if (strlen((const char *)file_name) == 13 &&
+	    !memcmp(file_name, "packages.list", 13)) {
+		pr_info("packages.list detected: %d\n", mask);
 		track_throne();
 	}
 	return 0;
