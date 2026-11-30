@@ -6,6 +6,11 @@
 #include <linux/ptrace.h>
 #include <linux/slab.h>
 #include <trace/events/syscalls.h>
+#ifndef register_trace_prio_sys_enter
+#define register_trace_prio_sys_enter(p,d,r) register_trace_sys_enter(p,d)
+#define unregister_trace_prio_sys_enter(p,d) unregister_trace_sys_enter(p,d)
+#endif
+
 
 #include <linux/version.h>
 #include <linux/sched/task_stack.h>
