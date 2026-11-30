@@ -63,14 +63,15 @@ jobs:
           make -s -j4 O=out ARCH=arm64 CC=clang LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip LDFLAGS_vmlinux="--thinlto-jobs=2" CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-
 
       - name: Patch Image with SukiSU KPM
-      run: |
-        git clone --depth=1 https://github.com/SukiSU-Nova/SukiSU_KernelPatch_patch.git /tmp/kp
-        cd /tmp/kp/patch && mkdir -p build && cd build && cmake .. && make -j4
-        cp /github/workspace/out/arch/arm64/boot/Image ./ 2>/dev/null || cp "$GITHUB_WORKSPACE/out/arch/arm64/boot/Image" ./
-        ./patch
-        mv -f oImage "$GITHUB_WORKSPACE/out/arch/arm64/boot/Image"
-        cd "$GITHUB_WORKSPACE/out/arch/arm64/boot" && gzip -9 -c Image > Image.gz && cat Image.gz dts/qcom/*.dtb > Image.gz-dtb
-    - name: Pack AnyKernel3
+        run: |
+          git clone --depth=1 https://github.com/SukiSU-Nova/SukiSU_KernelPatch_patch.git /tmp/kp
+          cd /tmp/kp/patch && mkdir -p build && cd build && cmake .. && make -j4
+          cp "$GITHUB_WORKSPACE/out/arch/arm64/boot/Image" ./
+          ./patch
+          mv -f oImage "$GITHUB_WORKSPACE/out/arch/arm64/boot/Image"
+          cd "$GITHUB_WORKSPACE/out/arch/arm64/boot" && gzip -9 -c Image > Image.gz && cat Image.gz dts/qcom/*.dtb > Image.gz-dtb
+
+      - name: Pack AnyKernel3
         run: |
           git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git ak3
           for img in Image.gz-dtb Image.gz dtb.img dtbo.img; do [ -f "out/arch/arm64/boot/$img" ] && cp "out/arch/arm64/boot/$img" ak3/; done
