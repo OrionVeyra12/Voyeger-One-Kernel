@@ -16,16 +16,19 @@ jobs:
 
       - name: Download SDLLVM 12 & GCC Binutils
         run: |
-          git clone --depth=1 https://github.com/ThankYouMario/android_prebuilts_clang-standalone -b 12.0 clang || git clone --depth=1 https://github.com/ThankYouMario/android_prebuilts_clang-standalone -b 12.1 clang
-          git clone --depth=1 https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-android-4.9 gcc64
-          git clone --depth=1 https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_arm_arm-linux-androideabi-4.9 gcc32
+          if ! git clone --depth=1 -b 12 https://github.com/ThankYouMario/android_prebuilts_clang-standalone clang; then
+            mkdir -p clang && curl -sL https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-r416183b.tar.gz | tar -xz -C clang
+          fi
+          git clone --depth=1 -b lineage-19.1 https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_aarch64_aarch64-linux-android-4.9 gcc64
+          git clone --depth=1 -b lineage-19.1 https://github.com/LineageOS/android_prebuilts_gcc_linux-x86_arm_arm-linux-androideabi-4.9 gcc32
 
       - name: Configure & Compile Voyeger-One
         run: |
           export PATH="$PWD/clang/bin:$PWD/gcc64/bin:$PWD/gcc32/bin:$PATH"
           export LOCALVERSION=""
-          DEF=$(find arch/arm64/configs -name "*miatoll*defconfig" -o -name "*joyeuse*defconfig" | sed "s|arch/arm64/configs/||" | head -n 1)
+          DEF=$(find arch/arm64/configs -type f \( -name "*miatoll*defconfig" -o -name "*joyeuse*defconfig" -o -name "*atoll*defconfig" -o -name "*sm6250*defconfig" \) | sed "s|arch/arm64/configs/||" | head -n 1)
           echo "Using defconfig: $DEF"
+          [ -n "$DEF" ] || { find arch/arm64/configs -type f; exit 1; }
           make O=out ARCH=arm64 "$DEF"
           ./scripts/config --file out/.config \
             --set-str CONFIG_LOCALVERSION "-Voyeger-One" \
@@ -41,8 +44,9 @@ jobs:
             -e CONFIG_MQ_IOSCHED_KYBER -e CONFIG_MQ_IOSCHED_DEADLINE \
             -e CONFIG_TCP_CONG_ADVANCED -e CONFIG_TCP_CONG_BBR -e CONFIG_DEFAULT_BBR
           make O=out ARCH=arm64 olddefconfig
+          [ -x clang/bin/ld.lld ] && LD_BIN="ld.lld" || LD_BIN="aarch64-linux-android-ld"
           make -j$(nproc) O=out ARCH=arm64 \
-            CC=clang LD=ld.lld AR=llvm-ar NM=llvm-nm \
+            CC=clang LD="$LD_BIN" AR=llvm-ar NM=llvm-nm \
             OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip \
             CLANG_TRIPLE=aarch64-linux-gnu- \
             CROSS_COMPILE=aarch64-linux-android- \
