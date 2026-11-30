@@ -13,6 +13,7 @@ CHAT_ID = os.environ.get("CHAT_ID")
 MESSAGE_THREAD_ID = os.environ.get("MESSAGE_THREAD_ID")
 TITLE = os.environ.get("TITLE")
 VERSION = os.environ.get("VERSION")
+BRANCH = os.environ.get("BRANCH")
 RUN_URL = os.environ.get("RUN_URL")
 
 GITHUB_EVENT = json.loads(os.environ.get("GITHUB_EVENT"))
@@ -22,11 +23,16 @@ if 'commits' in GITHUB_EVENT:
     commit_message = ''
     i = len(commits)
     for commit in commits[::-1]:
-        msg = commit['message']
-        if len(msg) > 256:
-            msg = msg[:253] + '...'
-        if len(msg) + 1 + len(commit_message) > 980:
+        msg_line = commit['message'].split('\n')
+        msg = msg_line[0].strip()
+        if len(msg_line) > 1:
+            msg += ' [..]'
+        if len(msg) > 100:
+            msg = msg[:97] + '...'
+        msg += ' by ' + commit['author']['username']
+        if len(msg) + 1 + len(commit_message) > 600:
             commit_message = f'(other {i} commits)\n{commit_message}'
+            break
         else:
             commit_message = f'{msg}\n{commit_message}'
         i -= 1
@@ -51,6 +57,7 @@ else:
 
 MSG_TEMPLATE = """
 **{title}**
+Branch: {branch}
 #ci_{version}
 {commit_message}{commit_url}[Workflow run]({run_url})
 """.strip()
@@ -59,13 +66,17 @@ MSG_TEMPLATE = """
 def get_caption():
     msg = MSG_TEMPLATE.format(
         title=TITLE,
+        branch=BRANCH,
         version=VERSION,
         commit_message=commit_message,
         commit_url=commit_line,
         run_url=RUN_URL,
     )
     if len(msg) > 1024:
-        return RUN_URL
+        msg = COMMIT_URL
+    if BRANCH == "dev":
+        msg += "\n⚠️⚠️**DEV VERSION, PLEASE BACKUP BEFORE INSTALLATION**⚠️⚠️"
+        msg += "\n⚠️⚠️**测试版，安装前请备份**⚠️⚠️"
     return msg
 
 
@@ -90,6 +101,9 @@ def check_environ():
         exit(1)
     if VERSION is None:
         print("[-] Invalid VERSION")
+        exit(1)
+    if BRANCH is None:
+        print("[-] Invalid BRANCH")
         exit(1)
     if MESSAGE_THREAD_ID is not None and MESSAGE_THREAD_ID != "":
         try:
