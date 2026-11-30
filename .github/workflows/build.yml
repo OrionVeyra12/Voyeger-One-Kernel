@@ -49,12 +49,16 @@ jobs:
             -d CONFIG_HZ_100 -d CONFIG_HZ_250 -d CONFIG_HZ_1000 -e CONFIG_HZ_300 \
             -e CONFIG_MQ_IOSCHED_KYBER -e CONFIG_MQ_IOSCHED_DEADLINE \
             -e CONFIG_TCP_CONG_ADVANCED -e CONFIG_TCP_CONG_BBR -e CONFIG_DEFAULT_BBR
-          if grep -A3 "config LITTLE_CPU_MASK" arch/arm64/Kconfig | grep -q "string"; then
+          KCFG=$(grep -rn -A3 "config LITTLE_CPU_MASK" arch/ scripts/ kernel/ 2>/dev/null | head -n 5)
+          if echo "$KCFG" | grep -q "string"; then
             ./scripts/config --file out/.config --set-str CONFIG_LITTLE_CPU_MASK "0x3f" --set-str CONFIG_BIG_CPU_MASK "0xc0"
-          else
+          elif echo "$KCFG" | grep -q "hex"; then
             ./scripts/config --file out/.config --set-val CONFIG_LITTLE_CPU_MASK 0x3f --set-val CONFIG_BIG_CPU_MASK 0xc0
+          else
+            ./scripts/config --file out/.config --set-val CONFIG_LITTLE_CPU_MASK 63 --set-val CONFIG_BIG_CPU_MASK 192
           fi
           make O=out ARCH=arm64 olddefconfig
+          grep -E "LITTLE_CPU_MASK|BIG_CPU_MASK" out/.config || true
           make -j4 O=out ARCH=arm64 CC=clang LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip LDFLAGS_vmlinux="--thinlto-jobs=2" CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-
 
       - name: Pack AnyKernel3
