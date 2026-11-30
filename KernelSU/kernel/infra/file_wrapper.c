@@ -11,6 +11,9 @@
 #include <linux/slab.h>
 #include <linux/uaccess.h>
 #include <linux/version.h>
+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 16, 0)
+typedef unsigned int __poll_t;
+#endif
 #include <linux/mount.h>
 
 #include "objsec.h"
@@ -86,6 +89,7 @@ static ssize_t ksu_wrapper_write_iter(struct kiocb *iocb, struct iov_iter *iovi)
     iocb->ki_filp = orig;
     return orig->f_op->write_iter(iocb, iovi);
 }
+#if 0
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)
 #if 0
@@ -96,6 +100,7 @@ static int ksu_wrapper_iopoll(struct kiocb *kiocb, struct io_comp_batch *icb, un
     kiocb->ki_filp = orig;
     return orig->f_op->iopoll(kiocb, icb, v);
 }
+#endif
 #endif
 #else
 static int ksu_wrapper_iopoll(struct kiocb *kiocb, bool spin)
