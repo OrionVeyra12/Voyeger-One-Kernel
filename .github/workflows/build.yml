@@ -6,7 +6,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Allocate 16GB Swap Memory
+      - name: Allocate 16GB Swap
         run: |
           sudo fallocate -l 16G /mnt/voyeger_swap
           sudo chmod 600 /mnt/voyeger_swap
@@ -16,29 +16,24 @@ jobs:
       - name: Checkout Source
         uses: actions/checkout@v4
 
-      - name: Install Build Tools & Binutils
+      - name: Install Build Tools
         run: |
           sudo apt-get update
           sudo apt-get install -y bc bison build-essential ccache clang lld llvm curl flex git libelf-dev libssl-dev python3 zip gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi binutils-aarch64-linux-gnu binutils-arm-linux-gnueabi
 
-      - name: Setup SDLLVM 12 Toolchain
+      - name: Setup SDLLVM 12
         run: |
           set +e
-          for repo in \
-            "https://github.com/ZyCromerZ/SDClang -b 12.1.6" \
-            "https://github.com/ZyCromerZ/SDClang -b 12.1.2" \
-            "https://github.com/Nicklas373/sdclang -b 12.1" \
-            "https://github.com/ThankYouMario/android_prebuilts_clang-standalone -b 14"; do
-            URL=$(echo "$repo" | awk '{print $1}')
-            BR=$(echo "$repo" | awk '{print $3}')
+          for r in "https://github.com/ZyCromerZ/SDClang -b 12.1.6" "https://github.com/ZyCromerZ/SDClang -b 12.1.2" "https://github.com/Nicklas373/sdclang -b 12.1"; do
+            U=$(echo "$r" | cut -d" " -f1)
+            B=$(echo "$r" | cut -d" " -f3)
             rm -rf clang
-            if git clone --depth=1 -b "$BR" "$URL" clang && [ -x clang/bin/clang ]; then
+            if git clone --depth=1 -b "$B" "$U" clang && [ -x clang/bin/clang ]; then
               echo "$PWD/clang/bin" >> $GITHUB_PATH
               break
             fi
           done
-
-      - name: Configure & Compile Voyeger-One
+      - name: Configure and Compile
         run: |
           export LOCALVERSION=""
           DEF=$(find arch/arm64/configs -type f \( -name "*joyeuse*defconfig" -o -name "*miatoll*defconfig" \) | sed "s|arch/arm64/configs/||" | sort | head -n 1)
@@ -46,35 +41,26 @@ jobs:
           [ -z "$DEF" ] && DEF=$(find arch/arm64/configs -type f -name "*atoll*defconfig" | sed "s|arch/arm64/configs/||" | head -n 1)
           make O=out ARCH=arm64 "$DEF"
           ./scripts/config --file out/.config \
-            --set-str CONFIG_LOCALVERSION "-Voyeger-One" \
-            -d CONFIG_LOCALVERSION_AUTO \
-            -e CONFIG_DRM_MSM_KCAL_CTRL \
-            -e CONFIG_DEBUG_KERNEL -e CONFIG_KALLSYMS -e CONFIG_KALLSYMS_ALL \
-            -e CONFIG_KPROBES -e CONFIG_KRETPROBES -e CONFIG_KPROBE_EVENTS \
-            -e CONFIG_EXT4_FS -e CONFIG_KSU \
+            --set-str CONFIG_LOCALVERSION "-Voyeger-One" -d CONFIG_LOCALVERSION_AUTO \
+            -e CONFIG_DRM_MSM_KCAL_CTRL -e CONFIG_DEBUG_KERNEL -e CONFIG_KALLSYMS -e CONFIG_KALLSYMS_ALL \
+            -e CONFIG_KPROBES -e CONFIG_KRETPROBES -e CONFIG_KPROBE_EVENTS -e CONFIG_EXT4_FS -e CONFIG_KSU \
             -d CONFIG_KSU_DEBUG -d CONFIG_KSU_DISABLE_MANAGER -d CONFIG_KSU_DISABLE_POLICY \
-            -e CONFIG_OVERLAY_FS \
-            -e CONFIG_LTO -e CONFIG_LTO_CLANG -e CONFIG_THINLTO \
+            -e CONFIG_OVERLAY_FS -e CONFIG_LTO -e CONFIG_LTO_CLANG -e CONFIG_THINLTO \
             -d CONFIG_HZ_100 -d CONFIG_HZ_250 -d CONFIG_HZ_1000 -e CONFIG_HZ_300 \
             -e CONFIG_MQ_IOSCHED_KYBER -e CONFIG_MQ_IOSCHED_DEADLINE \
-            -e CONFIG_TCP_CONG_ADVANCED -e CONFIG_TCP_CONG_BBR -e CONFIG_DEFAULT_BBR \
-            --set-val CONFIG_LITTLE_CPU_MASK 0x3f \
-            --set-val CONFIG_BIG_CPU_MASK 0xc0
+            -e CONFIG_TCP_CONG_ADVANCED -e CONFIG_TCP_CONG_BBR -e CONFIG_DEFAULT_BBR
+          if grep -A3 "config LITTLE_CPU_MASK" arch/arm64/Kconfig | grep -q "string"; then
+            ./scripts/config --file out/.config --set-str CONFIG_LITTLE_CPU_MASK "0x3f" --set-str CONFIG_BIG_CPU_MASK "0xc0"
+          else
+            ./scripts/config --file out/.config --set-val CONFIG_LITTLE_CPU_MASK 0x3f --set-val CONFIG_BIG_CPU_MASK 0xc0
+          fi
           make O=out ARCH=arm64 olddefconfig
-          make -j4 O=out ARCH=arm64 \
-            CC=clang LD=ld.lld AR=llvm-ar NM=llvm-nm \
-            OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip \
-            LDFLAGS_vmlinux="--thinlto-jobs=2" \
-            CLANG_TRIPLE=aarch64-linux-gnu- \
-            CROSS_COMPILE=aarch64-linux-gnu- \
-            CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+          make -j4 O=out ARCH=arm64 CC=clang LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip LDFLAGS_vmlinux="--thinlto-jobs=2" CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-
 
-      - name: Pack AnyKernel3 (miatoll + blk_mq)
+      - name: Pack AnyKernel3
         run: |
           git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git ak3
-          for img in Image.gz-dtb Image.gz dtb.img dtbo.img; do
-            [ -f "out/arch/arm64/boot/$img" ] && cp "out/arch/arm64/boot/$img" ak3/
-          done
+          for img in Image.gz-dtb Image.gz dtb.img dtbo.img; do [ -f "out/arch/arm64/boot/$img" ] && cp "out/arch/arm64/boot/$img" ak3/; done
           cat << 'AKEOF' > ak3/anykernel.sh
           properties() { '
           kernel.string=Voyeger-One Kernel by OrionVeyra12
