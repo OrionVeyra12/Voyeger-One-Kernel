@@ -21,18 +21,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y bc bison build-essential ccache clang lld llvm curl flex git libelf-dev libssl-dev python3 zip gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi binutils-aarch64-linux-gnu binutils-arm-linux-gnueabi
 
-      - name: Setup SDLLVM 12
+      - name: Setup AOSP Clang 14
         run: |
-          set +e
-          for r in "https://github.com/ZyCromerZ/SDClang -b 12.1.6" "https://github.com/ZyCromerZ/SDClang -b 12.1.2" "https://github.com/Nicklas373/sdclang -b 12.1"; do
-            U=$(echo "$r" | cut -d" " -f1)
-            B=$(echo "$r" | cut -d" " -f3)
-            rm -rf clang
-            if git clone --depth=1 -b "$B" "$U" clang && [ -x clang/bin/clang ]; then
-              echo "$PWD/clang/bin" >> $GITHUB_PATH
-              break
-            fi
-          done
+          rm -rf clang
+          git clone --depth=1 https://gitlab.com/ThankYouMario/android_prebuilts_clang-r450784d.git clang
+          echo "$PWD/clang/bin" >> $GITHUB_PATH
+          clang --version
       - name: Configure and Compile
         run: |
           export LOCALVERSION=""

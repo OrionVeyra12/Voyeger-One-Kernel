@@ -334,18 +334,18 @@ int ksu_lsm_hook(struct ksu_lsm_hook *hook)
                         goto out_unlock;
                     }
                 }
-                if (head->first) {
-                    selected_entry = hlist_entry(head->first, struct security_hook_list, list);
+                if (head->next) {
+                    selected_entry = hlist_entry(head->next, struct security_hook_list, list);
                     selected_slot = (void **)((char *)selected_entry + hook->hook_offset);
                     selected_origin = *selected_slot;
                 } else {
                     selected_entry = &hook->list;
                     hook->list.head = head;
                     hook->list.list.next = NULL;
-                    hook->list.list.pprev = &head->first;
+                    hook->list.list.prev = head;
                     hook->list.lsm = "ksu";
                     *(void **)((char *)selected_entry + hook->hook_offset) = hook->replacement;
-                    selected_slot = (void **)&head->first;
+                    selected_slot = (void **)&head->next;
                     selected_origin = NULL;
                 }
             }
@@ -369,7 +369,7 @@ int ksu_lsm_hook(struct ksu_lsm_hook *hook)
         pr_info("patch func addr\n");
         ret = ksu_lsm_hook_patch_slot(selected_slot, hook->replacement);
     } else {
-        pr_info("patch head->first\n");
+        pr_info("patch head->next\n");
         ret = ksu_lsm_hook_patch_slot(selected_slot, &hook->list);
     }
 
@@ -411,8 +411,8 @@ void ksu_lsm_unhook(struct ksu_lsm_hook *hook)
     slot = (void **)((char *)hook->entry + hook->hook_offset);
 #else
     if (hook->entry == &hook->list) {
-        slot = (void **)&hook->list.head->first;
-        pr_info("unhook patch head->first\n");
+        slot = (void **)&hook->list.head->next;
+        pr_info("unhook patch head->next\n");
     } else {
         slot = (void **)((char *)hook->entry + hook->hook_offset);
         pr_info("unhook patch slot\n");
