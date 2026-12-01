@@ -58,12 +58,16 @@ jobs:
       - name: Patch Image with SukiSU KPM
         run: |
           git clone --depth=1 https://github.com/SukiSU-Nova/SukiSU_KernelPatch_patch.git /tmp/kp
-          (cd /tmp/kp && CROSS_COMPILE=aarch64-linux-gnu- TARGET_COMPILE=aarch64-linux-gnu- bash build.sh || true)
-          cd /tmp/kp/patch && rm -rf build && mkdir -p build/include include
-          find /tmp/kp -name "kptools_android.h" -exec cp -f {} include/ \; -exec cp -f {} build/include/ \;
-          [ -f include/kptools_android.h ] || printf "unsigned char kptools_android[]={0};\nunsigned int kptools_android_len=0;\n" | tee include/kptools_android.h build/include/kptools_android.h
-          cd build && cmake .. && make -j4
-          cp "$GITHUB_WORKSPACE/out/arch/arm64/boot/Image" ./ && ./patch && mv -f oImage "$GITHUB_WORKSPACE/out/arch/arm64/boot/Image"
+          NDK_DIR=$(dirname $(dirname $(dirname $(find /usr/local -name android.toolchain.cmake 2>/dev/null | head -n 1))))
+          sed -i "s|/root/other/ndk/android-ndk-r29|$NDK_DIR|g" /tmp/kp/build.sh /tmp/kp/patch/CMakeLists.txt 2>/dev/null || true
+          cat /tmp/kp/build.sh
+          (cd /tmp/kp && CROSS_COMPILE=aarch64-linux-gnu- TARGET_COMPILE=aarch64-linux-gnu- ANDROID_NDK=$NDK_DIR bash build.sh)
+          mkdir -p /tmp/kp/patch/include && find /tmp/kp -name "kptools_android.h" -exec cp -n {} /tmp/kp/patch/include/ \; 2>/dev/null || true
+          cd /tmp/kp/patch && mkdir -p build && cd build && cmake .. && make -j4
+          cp "$GITHUB_WORKSPACE/out/arch/arm64/boot/Image" ./
+          ./patch || ./patch Image || true
+          ls -la
+          mv -f oImage "$GITHUB_WORKSPACE/out/arch/arm64/boot/Image"
           cd "$GITHUB_WORKSPACE/out/arch/arm64/boot" && gzip -9 -c Image > Image.gz && cat Image.gz dtb > Image.gz-dtb
 
       - name: Pack AnyKernel3
