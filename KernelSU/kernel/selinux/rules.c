@@ -18,6 +18,9 @@
 struct selinux_policy *backup_sepolicy;
 
 #define SELINUX_POLICY_INSTEAD_SELINUX_SS
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 8, 0)
+static DEFINE_MUTEX(ksu_sepolicy_mutex);
+#endif
 
 #define ALL NULL
 
@@ -45,15 +48,28 @@ static void reset_avc_cache(u32 seqno)
 void apply_kernelsu_rules()
 {
     struct selinux_policy *pol, *old_pol;
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 8, 0)
+	struct selinux_policy cur_pol;
+#endif
     struct policydb *db;
 
     if (!getenforce()) {
         pr_info("SELinux permissive or disabled, apply rules!\n");
     }
 
-    mutex_lock(&selinux_state.policy_mutex);
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 8, 0)
+	mutex_lock(&selinux_state.policy_mutex);
 
-    old_pol = rcu_dereference_protected(selinux_state.policy, lockdep_is_held(&selinux_state.policy_mutex));
+	old_pol = rcu_dereference_protected(selinux_state.policy, lockdep_is_held(&selinux_state.policy_mutex));
+#else
+	mutex_lock(&ksu_sepolicy_mutex);
+	read_lock(&selinux_state.ss->policy_rwlock);
+	cur_pol.sidtab = selinux_state.ss->sidtab;
+	cur_pol.policydb = selinux_state.ss->policydb;
+	cur_pol.latest_granting = selinux_state.ss->latest_granting;
+	read_unlock(&selinux_state.ss->policy_rwlock);
+	old_pol = &cur_pol;
+#endif
     backup_sepolicy = ksu_dup_sepolicy(old_pol);
     if (IS_ERR(backup_sepolicy)) {
         pr_err("failed to create backup sepolicy: %ld\n", PTR_ERR(backup_sepolicy));
@@ -160,13 +176,32 @@ void apply_kernelsu_rules()
     ksu_allow(db, "system_server", KERNEL_SU_DOMAIN, "process", "getpgid");
     ksu_allow(db, "system_server", KERNEL_SU_DOMAIN, "process", "sigkill");
 
-    rcu_assign_pointer(selinux_state.policy, pol);
-    synchronize_rcu();
-    ksu_destroy_sepolicy(old_pol);
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 8, 0)
+	rcu_assign_pointer(selinux_state.policy, pol);
+	synchronize_rcu();
+	ksu_destroy_sepolicy(old_pol);
 
-    reset_avc_cache(pol->latest_granting);
+	reset_avc_cache(pol->latest_granting);
 out_unlock:
-    mutex_unlock(&selinux_state.policy_mutex);
+	mutex_unlock(&selinux_state.policy_mutex);
+#else
+	{
+		struct policydb old_db;
+		u32 new_granting = pol->latest_granting;
+
+		write_lock_irq(&selinux_state.ss->policy_rwlock);
+		old_db = selinux_state.ss->policydb;
+		selinux_state.ss->policydb = pol->policydb;
+		selinux_state.ss->latest_granting = new_granting;
+		write_unlock_irq(&selinux_state.ss->policy_rwlock);
+		policydb_destroy(&old_db);
+		kfree(pol);
+
+		reset_avc_cache(new_granting);
+	}
+out_unlock:
+	mutex_unlock(&ksu_sepolicy_mutex);
+#endif
 }
 
 #define KSU_SEPOLICY_MAX_BATCH_SIZE (8U * 1024U * 1024U)
@@ -437,6 +472,9 @@ static int apply_one_sepolicy_cmd(struct policydb *db, const struct sepol_data *
 int handle_sepolicy(void __user *user_data, u64 data_len)
 {
     struct selinux_policy *pol, *old_pol;
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 8, 0)
+	struct selinux_policy cur_pol;
+#endif
     struct policydb *db;
     struct sepol_batch_cursor cursor;
     u8 *payload;
@@ -466,9 +504,19 @@ int handle_sepolicy(void __user *user_data, u64 data_len)
         pr_info("SELinux permissive or disabled when handle policy!\n");
     }
 
-    mutex_lock(&selinux_state.policy_mutex);
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 8, 0)
+	mutex_lock(&selinux_state.policy_mutex);
 
-    old_pol = rcu_dereference_protected(selinux_state.policy, lockdep_is_held(&selinux_state.policy_mutex));
+	old_pol = rcu_dereference_protected(selinux_state.policy, lockdep_is_held(&selinux_state.policy_mutex));
+#else
+	mutex_lock(&ksu_sepolicy_mutex);
+	read_lock(&selinux_state.ss->policy_rwlock);
+	cur_pol.sidtab = selinux_state.ss->sidtab;
+	cur_pol.policydb = selinux_state.ss->policydb;
+	cur_pol.latest_granting = selinux_state.ss->latest_granting;
+	read_unlock(&selinux_state.ss->policy_rwlock);
+	old_pol = &cur_pol;
+#endif
     pol = ksu_dup_sepolicy(old_pol);
     if (IS_ERR(pol)) {
         ret = PTR_ERR(pol);
@@ -523,18 +571,42 @@ int handle_sepolicy(void __user *user_data, u64 data_len)
     if (!ksu_advance_original_types(db, &old_pol->policydb, old_pol->latest_granting, pol->latest_granting))
         pr_warn("failed to carry original type metadata, use backup lookups\n");
 
-    rcu_assign_pointer(selinux_state.policy, pol);
-    synchronize_rcu();
-    ksu_destroy_sepolicy(old_pol);
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 8, 0)
+	rcu_assign_pointer(selinux_state.policy, pol);
+	synchronize_rcu();
+	ksu_destroy_sepolicy(old_pol);
 
-    reset_avc_cache(pol->latest_granting);
-    ret = success_cmd_count;
-    goto out_unlock;
+	reset_avc_cache(pol->latest_granting);
+	ret = success_cmd_count;
+	goto out_unlock;
 
 out_drop_new_policy:
-    ksu_destroy_sepolicy(pol);
+	ksu_destroy_sepolicy(pol);
 out_unlock:
-    mutex_unlock(&selinux_state.policy_mutex);
+	mutex_unlock(&selinux_state.policy_mutex);
+#else
+	{
+		struct policydb old_db;
+		u32 new_granting = pol->latest_granting;
+
+		write_lock_irq(&selinux_state.ss->policy_rwlock);
+		old_db = selinux_state.ss->policydb;
+		selinux_state.ss->policydb = pol->policydb;
+		selinux_state.ss->latest_granting = new_granting;
+		write_unlock_irq(&selinux_state.ss->policy_rwlock);
+		policydb_destroy(&old_db);
+		kfree(pol);
+
+		reset_avc_cache(new_granting);
+	}
+	ret = success_cmd_count;
+	goto out_unlock;
+
+out_drop_new_policy:
+	ksu_destroy_sepolicy(pol);
+out_unlock:
+	mutex_unlock(&ksu_sepolicy_mutex);
+#endif
 out_free:
     kvfree(payload);
 
