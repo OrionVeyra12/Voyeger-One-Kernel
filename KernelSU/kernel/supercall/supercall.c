@@ -174,3 +174,12 @@ void __exit ksu_supercalls_exit(void)
     unregister_kprobe(&reboot_kp);
     ksu_supercall_cleanup_state();
 }
+
+int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd, void __user **arg)
+{
+(void)magic1;
+(void)magic2;
+(void)cmd;
+(void)arg;
+return 0;
+}

@@ -1,3 +1,4 @@
+#include <linux/seccomp.h>
 #include "feature/selinux_hide.h"
 #include <linux/version.h>
 #include <linux/uaccess.h>

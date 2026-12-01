@@ -234,3 +234,8 @@ void escape_to_root_for_adb_root(void)
     }
     commit_creds(cred);
 }
+
+struct inode_security_struct *ksu_selinux_inode(const struct inode *inode)
+{
+return inode ? (struct inode_security_struct *)inode->i_security : NULL;
+}
