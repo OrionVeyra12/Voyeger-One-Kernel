@@ -58,11 +58,13 @@ jobs:
       - name: Patch Image with SukiSU KPM
         run: |
           git clone --depth=1 https://github.com/SukiSU-Nova/SukiSU_KernelPatch_patch.git /tmp/kp
-          cd /tmp/kp/patch && rm -rf build && mkdir -p build && cd build && cmake .. -DCMAKE_CXX_FLAGS="-idirafter /tmp/kp/patch/build" && make -j4
-          cp "$GITHUB_WORKSPACE/out/arch/arm64/boot/Image" ./
-          ./patch
-          mv -f oImage "$GITHUB_WORKSPACE/out/arch/arm64/boot/Image"
-          cd "$GITHUB_WORKSPACE/out/arch/arm64/boot" && gzip -9 -c Image > Image.gz && cat Image.gz dts/qcom/*.dtb > Image.gz-dtb
+          (cd /tmp/kp && CROSS_COMPILE=aarch64-linux-gnu- TARGET_COMPILE=aarch64-linux-gnu- bash build.sh || true)
+          cd /tmp/kp/patch && rm -rf build && mkdir -p build/include include
+          find /tmp/kp -name "kptools_android.h" -exec cp -f {} include/ \; -exec cp -f {} build/include/ \;
+          [ -f include/kptools_android.h ] || printf "unsigned char kptools_android[]={0};\nunsigned int kptools_android_len=0;\n" | tee include/kptools_android.h build/include/kptools_android.h
+          cd build && cmake .. && make -j4
+          cp "$GITHUB_WORKSPACE/out/arch/arm64/boot/Image" ./ && ./patch && mv -f oImage "$GITHUB_WORKSPACE/out/arch/arm64/boot/Image"
+          cd "$GITHUB_WORKSPACE/out/arch/arm64/boot" && gzip -9 -c Image > Image.gz && cat Image.gz dtb > Image.gz-dtb
 
       - name: Pack AnyKernel3
         run: |
