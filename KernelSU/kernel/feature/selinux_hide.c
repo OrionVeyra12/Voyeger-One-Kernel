@@ -773,7 +773,7 @@ static int string_to_context_struct(struct policydb *pol, struct policydb *orig_
 
     *p++ = 0;
 
-    usrdatum = symtab_search(&pol->p_users, scontextp);
+    usrdatum = hashtab_search(pol->p_users.table, scontextp);
     // Match native early return for an unknown user
     // Scanning later fields would add time based on their length
     if (!usrdatum)
@@ -897,7 +897,11 @@ retry:
     rcu_read_lock();
     policydb = &policy->policydb;
     sidtab = policy->sidtab;
-    orig_policy = rcu_dereference(selinux_state.policy);
+    orig_#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 8, 0)
+	policy = rcu_dereference(selinux_state.policy);
+#else
+	policy = (void *)selinux_state.ss;
+#endif
     orig_policydb = &orig_policy->policydb;
     orig_sidtab = orig_policy->sidtab;
 
@@ -972,7 +976,7 @@ static int backup_string_to_context_struct(struct policydb *pol, struct policydb
 
     *p++ = 0;
 
-    usrdatum = symtab_search(&pol->p_users, scontextp);
+    usrdatum = hashtab_search(pol->p_users.table, scontextp);
     if (!usrdatum)
         goto out;
 
@@ -1050,7 +1054,11 @@ static int security_context_to_sid_live(const char *scontext, u32 scontext_len, 
     *sid = SECSID_NULL;
 retry:
     rcu_read_lock();
-    policy = rcu_dereference(selinux_state.policy);
+    #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 8, 0)
+	policy = rcu_dereference(selinux_state.policy);
+#else
+	policy = (void *)selinux_state.ss;
+#endif
     rc = backup_string_to_context_struct(&backup_sepolicy->policydb, &policy->policydb, backup_sepolicy->sidtab,
                                          scontext2, &context, policy->latest_granting, SECSID_NULL);
     if (rc)
