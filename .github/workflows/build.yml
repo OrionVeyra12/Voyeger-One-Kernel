@@ -58,10 +58,11 @@ jobs:
       - name: Patch Image with SukiSU KPM
         run: |
           git clone --depth=1 https://github.com/SukiSU-Nova/SukiSU_KernelPatch_patch.git /tmp/kp
+          mkdir -p /tmp/bin && printf "#!/bin/sh\nexec /usr/bin/aarch64-linux-gnu-gcc -fno-stack-protector \"\$@\"\n" > /tmp/bin/aarch64-linux-gnu-gcc && chmod +x /tmp/bin/aarch64-linux-gnu-gcc
           NDK_DIR=$(dirname $(dirname $(dirname $(find /usr/local -name android.toolchain.cmake 2>/dev/null | head -n 1))))
           sed -i "s|/root/other/ndk/android-ndk-r29|$NDK_DIR|g" /tmp/kp/build.sh /tmp/kp/patch/CMakeLists.txt 2>/dev/null || true
-          cat /tmp/kp/build.sh
-          (cd /tmp/kp && CROSS_COMPILE=aarch64-linux-gnu- TARGET_COMPILE=aarch64-linux-gnu- ANDROID_NDK=$NDK_DIR bash build.sh)
+          sed -i "s/-Wall/-Wall -fno-stack-protector/g" /tmp/kp/kernel/Makefile 2>/dev/null || true
+          (cd /tmp/kp && PATH="/tmp/bin:$PATH" CROSS_COMPILE=aarch64-linux-gnu- TARGET_COMPILE=aarch64-linux-gnu- ANDROID_NDK=$NDK_DIR bash build.sh)
           mkdir -p /tmp/kp/patch/include && find /tmp/kp -name "kptools_android.h" -exec cp -n {} /tmp/kp/patch/include/ \; 2>/dev/null || true
           cd /tmp/kp/patch && mkdir -p build && cd build && cmake .. && make -j4
           cp "$GITHUB_WORKSPACE/out/arch/arm64/boot/Image" ./
