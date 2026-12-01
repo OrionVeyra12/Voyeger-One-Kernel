@@ -12,6 +12,17 @@ static inline void *ksu_kvcalloc(size_t n, size_t size, gfp_t flags)
 #define kvcalloc(n, size, flags) ksu_kvcalloc((n), (size), (flags))
 #endif
 
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 0)
+static inline void ksu_kvfree(const void *addr)
+{
+	if (is_vmalloc_addr(addr))
+		vfree(addr);
+	else
+		kfree(addr);
+}
+#define kvfree(addr) ksu_kvfree(addr)
+#endif
+
 #include <linux/capability.h>
 #include <linux/cred.h>
 #include <linux/kallsyms.h>
