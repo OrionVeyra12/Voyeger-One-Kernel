@@ -24,6 +24,8 @@ static inline void ksu_kvfree(const void *addr)
 #endif
 
 #include <linux/capability.h>
+#include <linux/sched/task.h>
+extern rwlock_t tasklist_lock;
 #include <linux/cred.h>
 #include <linux/kallsyms.h>
 #include <linux/mm.h>
