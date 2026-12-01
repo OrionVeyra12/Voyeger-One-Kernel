@@ -58,7 +58,7 @@ jobs:
       - name: Patch Image with SukiSU KPM
         run: |
           git clone --depth=1 https://github.com/SukiSU-Nova/SukiSU_KernelPatch_patch.git /tmp/kp
-          cd /tmp/kp/patch && mkdir -p build && cd build && INC_FLAGS="$(find /tmp/kp -maxdepth 2 -type d | sed "s/^/-I/")" && cmake .. -DCMAKE_CXX_FLAGS="$INC_FLAGS" && make -j4
+          cd /tmp/kp/patch && mkdir -p build && cd build && INC_FLAGS="$(find /tmp/kp -maxdepth 2 -type d | sed "s/^/-I/")" && cmake .. -DCMAKE_CXX_FLAGS="-I/tmp/kp" -DCMAKE_CXX_FLAGS="$INC_FLAGS" && make -j4
           cp "$GITHUB_WORKSPACE/out/arch/arm64/boot/Image" ./
           ./patch
           mv -f oImage "$GITHUB_WORKSPACE/out/arch/arm64/boot/Image"
