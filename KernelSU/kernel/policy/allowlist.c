@@ -17,6 +17,22 @@
 #include <linux/hashtable.h>
 #include <linux/kref.h>
 
+#include <linux/sched/task.h>
+#ifndef fallthrough
+#ifdef __has_attribute
+#if __has_attribute(__fallthrough__)
+#define fallthrough __attribute__((__fallthrough__))
+#else
+#define fallthrough do {} while (0)
+#endif
+#else
+#define fallthrough do {} while (0)
+#endif
+#endif
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 2, 0)
+#define strscpy_pad(dest, src, count) ({ size_t __c = (count); memset((dest), 0, __c); strscpy((dest), (src), __c); })
+#endif
+
 #include "klog.h" // IWYU pragma: keep
 #include "ksu.h"
 #include "runtime/ksud_boot.h"
