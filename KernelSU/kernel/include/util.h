@@ -32,8 +32,8 @@ static_assert(1 == 0, "Unsupported architecture!");
  */
 #define __ksyscall(name, a, b, c, d, e, f) \
     ({ \
-        extern asmlinkage long KSU_SYS_PREFIX(name)(long, long, long, long, long, long); \
-        (long)KSU_SYS_PREFIX(name)((long)(a), (long)(b), (long)(c), (long)(d), (long)(e), (long)(f)); \
+        long (*__ksu_fn)(long, long, long, long, long, long) = (void *)KSU_SYS_PREFIX(name); \
+        __ksu_fn((long)(a), (long)(b), (long)(c), (long)(d), (long)(e), (long)(f)); \
     })
 
 // https://elixir.bootlin.com/musl/v1.2.6/source/src/internal/syscall.h#L45
