@@ -66,7 +66,6 @@ void setup_groups(struct root_profile *profile, struct cred *cred)
     put_group_info(group_info);
 }
 
-void seccomp_filter_release(struct task_struct *tsk);
 
 // https://cs.android.com/android/_/android/kernel/common/+/5346453405bf12d7ed6003f45dd47b71744fe1be
 // Some 15-6.6 kernel have this backport while others don't have, e.g. Pixel 10
@@ -120,7 +119,7 @@ static void disable_seccomp(void)
     fake->sighand = NULL;
 #endif
 
-    seccomp_filter_release(fake);
+    put_seccomp_filter(fake);
     kfree(fake);
 }
 
@@ -245,13 +244,13 @@ void __init ksu_app_profile_init(void)
     unsigned long size = 0;
     int ret;
     void *raw_spin_lock_irq_sym = find_kernel_symbol_exact("_raw_spin_lock_irq");
-    void *seccomp_filter_release_sym = find_kernel_symbol_exact("seccomp_filter_release");
-    ret = kallsyms_lookup_size_offset(seccomp_filter_release_sym, &size, NULL);
+    void *put_seccomp_filter_sym = find_kernel_symbol_exact("put_seccomp_filter");
+    ret = kallsyms_lookup_size_offset(put_seccomp_filter_sym, &size, NULL);
     if (!ret || !size) {
-        pr_err("failed to get size of seccomp_filter_release: %d, use 128\n", ret);
+        pr_err("failed to get size of put_seccomp_filter: %d, use 128\n", ret);
         size = 128;
     }
-    has_call_to_spin_lock = scan_call_to(seccomp_filter_release_sym, size, raw_spin_lock_irq_sym) != NULL;
-    pr_info("seccomp_filter_release has_call_to_spin_lock = %d\n", has_call_to_spin_lock);
+    has_call_to_spin_lock = scan_call_to(put_seccomp_filter_sym, size, raw_spin_lock_irq_sym) != NULL;
+    pr_info("put_seccomp_filter has_call_to_spin_lock = %d\n", has_call_to_spin_lock);
 #endif
 }
