@@ -7,6 +7,29 @@
 #include <linux/seccomp.h>
 #include "klog.h" // IWYU pragma: keep
 #include "infra/seccomp_cache.h"
+#include <linux/audit.h>
+#include <asm/unistd.h>
+#ifndef SECCOMP_ARCH_NATIVE
+#define SECCOMP_ARCH_NATIVE AUDIT_ARCH_AARCH64
+#endif
+#ifndef SECCOMP_ARCH_NATIVE_NR
+#ifdef __NR_syscalls
+#define SECCOMP_ARCH_NATIVE_NR __NR_syscalls
+#else
+#define SECCOMP_ARCH_NATIVE_NR 512
+#endif
+#endif
+#ifndef SECCOMP_ARCH_COMPAT
+#define SECCOMP_ARCH_COMPAT AUDIT_ARCH_ARM
+#endif
+#ifndef SECCOMP_ARCH_COMPAT_NR
+#ifdef __NR_compat_syscalls
+#define SECCOMP_ARCH_COMPAT_NR __NR_compat_syscalls
+#else
+#define SECCOMP_ARCH_COMPAT_NR 512
+#endif
+#endif
+
 
 struct action_cache {
     DECLARE_BITMAP(allow_native, SECCOMP_ARCH_NATIVE_NR);
