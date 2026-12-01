@@ -13,7 +13,7 @@
 #include <linux/syscalls.h>
 #include <linux/task_work.h>
 #include <linux/version.h>
-#include <uapi/linux/mount.h>
+#include <linux/mount.h>
 
 #include "arch.h"
 #include "klog.h" // IWYU pragma: keep
@@ -21,8 +21,30 @@
 #include "infra/su_mount_ns.h"
 #include "util.h"
 
-extern int path_mount(const char *dev_name, struct path *path, const char *type_page, unsigned long flags,
-                      void *data_page);
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 9, 0)
+extern int path_mount(const char *dev_name, struct path *path, const char *type_page, unsigned long flags, void *data_page);
+#else
+static int path_mount(const char *dev_name, struct path *path, const char *type_page, unsigned long flags, void *data_page)
+{
+	char *buf = (char *)__get_free_page(GFP_KERNEL);
+	char *dir;
+	mm_segment_t old_fs;
+	long ret;
+	if (!buf)
+		return -ENOMEM;
+	dir = d_path(path, buf, PAGE_SIZE);
+	if (IS_ERR(dir)) {
+		free_page((unsigned long)buf);
+		return PTR_ERR(dir);
+	}
+	old_fs = get_fs();
+	set_fs(KERNEL_DS);
+	ret = sys_mount((char __user *)dev_name, (char __user *)dir, (char __user *)type_page, flags, (void __user *)data_page);
+	set_fs(old_fs);
+	free_page((unsigned long)buf);
+	return (int)ret;
+}
+#endif
 
 // global mode , need CAP_SYS_ADMIN and CAP_SYS_CHROOT to perform setns
 static void ksu_mnt_ns_global(void)
