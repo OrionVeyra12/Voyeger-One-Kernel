@@ -550,8 +550,10 @@ static bool add_filename_trans(struct policydb *db, const char *s, const char *t
 {
     struct type_datum *src, *tgt, *def;
     struct class_datum *cls;
-    struct filename_trans_key *new_key = NULL;
-    int rc;
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 7, 0)
+	struct filename_trans_key *new_key = NULL;
+#endif
+	int rc;
 
     src = symtab_search(&db->p_types, s);
     if (src == NULL) {
@@ -574,6 +576,63 @@ static bool add_filename_trans(struct policydb *db, const char *s, const char *t
         return false;
     }
 
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 7, 0)
+	{
+		struct filename_trans key;
+		struct filename_trans *new_key = NULL;
+		struct filename_trans_datum *trans;
+		char *name_dup = NULL;
+
+		if (!db->filename_trans)
+			return false;
+
+		key.stype = src->value;
+		key.ttype = tgt->value;
+		key.tclass = cls->value;
+		key.name = o;
+
+		trans = hashtab_search(db->filename_trans, &key);
+		if (trans) {
+			trans->otype = def->value;
+			return true;
+		}
+
+		trans = kcalloc(1, sizeof(*trans), GFP_KERNEL);
+		if (!trans) {
+			pr_err("add_filename_trans: alloc filename_trans_datum failed\n");
+			return false;
+		}
+		new_key = kcalloc(1, sizeof(*new_key), GFP_KERNEL);
+		if (!new_key) {
+			pr_err("add_filename_trans: alloc filename_trans failed\n");
+			kfree(trans);
+			return false;
+		}
+		name_dup = kstrdup(o, GFP_KERNEL);
+		if (!name_dup) {
+			pr_err("add_filename_trans: kstrdup name failed\n");
+			kfree(new_key);
+			kfree(trans);
+			return false;
+		}
+		new_key->stype = src->value;
+		new_key->ttype = tgt->value;
+		new_key->tclass = cls->value;
+		new_key->name = name_dup;
+		trans->otype = def->value;
+
+		rc = hashtab_insert(db->filename_trans, new_key, trans);
+		if (rc) {
+			pr_err("add_filename_trans: hashtab_insert failed: %d\n", rc);
+			kfree(name_dup);
+			kfree(new_key);
+			kfree(trans);
+			return false;
+		}
+
+		return ebitmap_set_bit(&db->filename_trans_ttypes, tgt->value - 1, 1) == 0;
+	}
+#else
     struct filename_trans_key key;
     key.ttype = tgt->value;
     key.tclass = cls->value;
@@ -631,6 +690,7 @@ free_trans:
     kfree(trans);
 out:
     return false;
+#endif
 }
 
 static bool add_genfscon(struct policydb *db, const char *fs_name, const char *path, const char *context)
