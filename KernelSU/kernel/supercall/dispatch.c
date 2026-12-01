@@ -1,3 +1,17 @@
+#include <linux/version.h>
+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 19, 0)
+#include <linux/mm.h>
+#include <linux/slab.h>
+#include <linux/vmalloc.h>
+static inline void *ksu_kvcalloc(size_t n, size_t size, gfp_t flags)
+{
+	if (size != 0 && n > SIZE_MAX / size)
+		return NULL;
+	return (n * size <= KMALLOC_MAX_SIZE) ? kzalloc(n * size, flags) : vzalloc(n * size);
+}
+#define kvcalloc(n, size, flags) ksu_kvcalloc((n), (size), (flags))
+#endif
+
 #include <linux/capability.h>
 #include <linux/cred.h>
 #include <linux/kallsyms.h>
