@@ -8,6 +8,9 @@
 #include <linux/printk.h>
 #include <linux/slab.h>
 #include <linux/version.h>
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 1, 0)
+#include <linux/flex_array.h>
+#endif
 #include <linux/vmalloc.h>
 
 #include "sepolicy.h"
@@ -690,6 +693,89 @@ static bool add_type(struct policydb *db, const char *type_name, bool attr)
         return false;
     }
 
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 1, 0)
+	struct flex_array *new_type_attr_map_array = flex_array_alloc(sizeof(struct ebitmap), value, GFP_KERNEL | __GFP_ZERO);
+	if (!new_type_attr_map_array) {
+		pr_err("add_type: alloc type_attr_map_array failed\n");
+		return false;
+	}
+	if (flex_array_prealloc(new_type_attr_map_array, 0, value, GFP_KERNEL | __GFP_ZERO)) {
+		flex_array_free(new_type_attr_map_array);
+		pr_err("add_type: prealloc type_attr_map_array failed\n");
+		return false;
+	}
+	if (db->type_attr_map_array) {
+		u32 idx;
+		for (idx = 0; idx < value - 1; idx++) {
+			struct ebitmap *old_e = flex_array_get(db->type_attr_map_array, idx);
+			if (old_e)
+				flex_array_put(new_type_attr_map_array, idx, old_e, GFP_KERNEL | __GFP_ZERO);
+		}
+	}
+
+	struct flex_array *new_type_val_to_struct = flex_array_alloc(sizeof(struct type_datum *), value, GFP_KERNEL | __GFP_ZERO);
+	if (!new_type_val_to_struct) {
+		flex_array_free(new_type_attr_map_array);
+		pr_err("add_type: alloc type_val_to_struct failed\n");
+		return false;
+	}
+	if (flex_array_prealloc(new_type_val_to_struct, 0, value, GFP_KERNEL | __GFP_ZERO)) {
+		flex_array_free(new_type_val_to_struct);
+		flex_array_free(new_type_attr_map_array);
+		pr_err("add_type: prealloc type_val_to_struct failed\n");
+		return false;
+	}
+	if (db->type_val_to_struct_array) {
+		u32 idx;
+		for (idx = 0; idx < value - 1; idx++) {
+			void *old_p = flex_array_get_ptr(db->type_val_to_struct_array, idx);
+			if (old_p)
+				flex_array_put_ptr(new_type_val_to_struct, idx, old_p, GFP_KERNEL | __GFP_ZERO);
+		}
+	}
+
+	struct flex_array *new_val_to_name_types = flex_array_alloc(sizeof(char *), value, GFP_KERNEL | __GFP_ZERO);
+	if (!new_val_to_name_types) {
+		flex_array_free(new_type_val_to_struct);
+		flex_array_free(new_type_attr_map_array);
+		pr_err("add_type: alloc val_to_name failed\n");
+		return false;
+	}
+	if (flex_array_prealloc(new_val_to_name_types, 0, value, GFP_KERNEL | __GFP_ZERO)) {
+		flex_array_free(new_val_to_name_types);
+		flex_array_free(new_type_val_to_struct);
+		flex_array_free(new_type_attr_map_array);
+		pr_err("add_type: prealloc val_to_name failed\n");
+		return false;
+	}
+	if (db->sym_val_to_name[SYM_TYPES]) {
+		u32 idx;
+		for (idx = 0; idx < value - 1; idx++) {
+			void *old_n = flex_array_get_ptr(db->sym_val_to_name[SYM_TYPES], idx);
+			if (old_n)
+				flex_array_put_ptr(new_val_to_name_types, idx, old_n, GFP_KERNEL | __GFP_ZERO);
+		}
+	}
+
+	if (db->type_attr_map_array)
+		flex_array_free(db->type_attr_map_array);
+	db->type_attr_map_array = new_type_attr_map_array;
+	{
+		struct ebitmap *new_e = flex_array_get(db->type_attr_map_array, value - 1);
+		ebitmap_init(new_e);
+		ebitmap_set_bit(new_e, value - 1, 1);
+	}
+
+	if (db->type_val_to_struct_array)
+		flex_array_free(db->type_val_to_struct_array);
+	db->type_val_to_struct_array = new_type_val_to_struct;
+	flex_array_put_ptr(db->type_val_to_struct_array, value - 1, type, GFP_KERNEL | __GFP_ZERO);
+
+	if (db->sym_val_to_name[SYM_TYPES])
+		flex_array_free(db->sym_val_to_name[SYM_TYPES]);
+	db->sym_val_to_name[SYM_TYPES] = new_val_to_name_types;
+	flex_array_put_ptr(db->sym_val_to_name[SYM_TYPES], value - 1, key, GFP_KERNEL | __GFP_ZERO);
+#else
     struct ebitmap *new_type_attr_map_array =
         ksu_kvrealloc(db->type_attr_map_array, value * sizeof(struct ebitmap), (value - 1) * sizeof(struct ebitmap));
 
@@ -722,6 +808,7 @@ static bool add_type(struct policydb *db, const char *type_name, bool attr)
 
     db->sym_val_to_name[SYM_TYPES] = new_val_to_name_types;
     db->sym_val_to_name[SYM_TYPES][value - 1] = key;
+#endif
 
     int i;
     for (i = 0; i < db->p_roles.nprim; ++i) {
@@ -758,7 +845,11 @@ static bool set_type_state(struct policydb *db, const char *type_name, bool perm
 
 static void add_typeattribute_raw(struct policydb *db, struct type_datum *type, struct type_datum *attr)
 {
-    struct ebitmap *sattr = &db->type_attr_map_array[type->value - 1];
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 1, 0)
+	struct ebitmap *sattr = flex_array_get(db->type_attr_map_array, type->value - 1);
+#else
+	struct ebitmap *sattr = &db->type_attr_map_array[type->value - 1];
+#endif
     ebitmap_set_bit(sattr, attr->value - 1, 1);
 
     struct hashtab_node *node;
