@@ -18,6 +18,16 @@
 #include "util.h"
 #include "klog.h" // IWYU pragma: keep
 
+#include <linux/version.h>
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 8, 0)
+#ifndef TWA_RESUME
+#define TWA_RESUME true
+#endif
+#ifndef TWA_SIGNAL
+#define TWA_SIGNAL true
+#endif
+#endif
+
 #define KSU_DRIVER_PERMISSION_SU_SESSION (1UL << 0)
 
 struct ksu_driver_context {

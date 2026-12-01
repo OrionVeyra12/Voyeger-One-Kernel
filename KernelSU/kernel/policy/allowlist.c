@@ -42,6 +42,16 @@
 #include "infra/su_mount_ns.h"
 #include "feature/shell_su_adb_only.h"
 
+#include <linux/version.h>
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 8, 0)
+#ifndef TWA_RESUME
+#define TWA_RESUME true
+#endif
+#ifndef TWA_SIGNAL
+#define TWA_SIGNAL true
+#endif
+#endif
+
 #define FILE_MAGIC 0x7f4b5355 // ' KSU', u32
 #define FILE_FORMAT_VERSION 4 // u32
 
