@@ -1,4 +1,18 @@
 #include <asm/current.h>
+#include <linux/version.h>
+#include <linux/uaccess.h>
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 8, 0)
+#ifndef copy_from_user_nofault
+#define copy_from_user_nofault copy_from_user
+#endif
+#ifndef copy_to_user_nofault
+#define copy_to_user_nofault copy_to_user
+#endif
+#ifndef strncpy_from_user_nofault
+#define strncpy_from_user_nofault strncpy_from_user
+#endif
+#endif
+
 #include <linux/compat.h>
 #include <linux/cred.h>
 #include <linux/gfp.h>
