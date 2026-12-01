@@ -4,6 +4,7 @@
 #include <linux/atomic.h>
 #include <linux/version.h>
 #include <linux/string.h>
+#include <linux/ratelimit.h>
 
 #include "policy/feature.h"
 #include "feature/avc_spoof.h"
