@@ -14,7 +14,7 @@
 #include "arch.h"
 
 #if defined(__aarch64__)
-#define KSU_SYS_PREFIX(name) __arm64_sys_##name
+#define KSU_SYS_PREFIX(name) sys_##name
 #elif defined(__x86_64__)
 #define KSU_SYS_PREFIX(name) __x64_sys_##name
 #elif defined(__riscv)
@@ -30,17 +30,10 @@ static_assert(1 == 0, "Unsupported architecture!");
  *
  * usage: ksyscall(close, fd);
  */
-#define __ksyscall(name, a, b, c, d, e, f)                                                                             \
-    ({                                                                                                                 \
-        extern long KSU_SYS_PREFIX(name)(const struct pt_regs *);                                                      \
-        struct pt_regs __ksu_regs = { 0 };                                                                             \
-        PT_REGS_SYSCALL_PARM1(&__ksu_regs) = (unsigned long)(a);                                                       \
-        PT_REGS_PARM2(&__ksu_regs) = (unsigned long)(b);                                                               \
-        PT_REGS_PARM3(&__ksu_regs) = (unsigned long)(c);                                                               \
-        PT_REGS_SYSCALL_PARM4(&__ksu_regs) = (unsigned long)(d);                                                       \
-        PT_REGS_PARM5(&__ksu_regs) = (unsigned long)(e);                                                               \
-        PT_REGS_PARM6(&__ksu_regs) = (unsigned long)(f);                                                               \
-        (long)KSU_SYS_PREFIX(name)(&__ksu_regs);                                                                       \
+#define __ksyscall(name, a, b, c, d, e, f) \
+    ({ \
+        extern asmlinkage long KSU_SYS_PREFIX(name)(long, long, long, long, long, long); \
+        (long)KSU_SYS_PREFIX(name)((long)(a), (long)(b), (long)(c), (long)(d), (long)(e), (long)(f)); \
     })
 
 // https://elixir.bootlin.com/musl/v1.2.6/source/src/internal/syscall.h#L45
