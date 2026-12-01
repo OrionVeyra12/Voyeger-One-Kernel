@@ -1,3 +1,13 @@
+#include <linux/version.h>
+#include "selinux_hide.h"
+
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 8, 0)
+void ksu_selinux_hide_init(void) {}
+void ksu_selinux_hide_exit(void) {}
+void ksu_selinux_hide_drop_backup_if_unused(void) {}
+void ksu_selinux_hide_handle_second_stage(void) {}
+void ksu_selinux_hide_handle_post_fs_data(void) {}
+#else
 #include <linux/errno.h>
 #include <linux/types.h>
 #include <linux/version.h>
@@ -1602,5 +1612,7 @@ allow:
     avd->allowed = 0xffffffff;
     goto out;
 }
+
+#endif
 
 #endif
