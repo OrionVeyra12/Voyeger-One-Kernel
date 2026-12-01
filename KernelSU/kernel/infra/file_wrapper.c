@@ -98,7 +98,7 @@ static int ksu_wrapper_iopoll(struct kiocb *kiocb, struct io_comp_batch *icb, un
     struct ksu_file_wrapper *data = kiocb->ki_filp->private_data;
     struct file *orig = data->orig;
     kiocb->ki_filp = orig;
-    return orig->f_op->iopoll(kiocb, icb, v);
+    return -EOPNOTSUPP;
 }
 #endif
 #endif
@@ -108,7 +108,7 @@ static int ksu_wrapper_iopoll(struct kiocb *kiocb, bool spin)
     struct ksu_file_wrapper *data = kiocb->ki_filp->private_data;
     struct file *orig = data->orig;
     kiocb->ki_filp = orig;
-    return orig->f_op->iopoll(kiocb, spin);
+    return -EOPNOTSUPP;
 }
 #endif
 
