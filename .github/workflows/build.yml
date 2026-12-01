@@ -58,7 +58,7 @@ jobs:
       - name: Patch Image with SukiSU KPM
         run: |
           git clone --depth=1 https://github.com/SukiSU-Nova/SukiSU_KernelPatch_patch.git /tmp/kp
-          cd /tmp/kp/patch && rm -rf build && mkdir -p build && cd build && cmake .. -DCMAKE_CXX_FLAGS="-I/tmp/kp" && make -j4
+          mkdir -p /tmp/kp/patch/include && find /tmp/kp -path /tmp/kp/patch/include -prune -o -name "*.h" -exec cp -n {} /tmp/kp/patch/include/ \; && cd /tmp/kp/patch && rm -rf build && mkdir -p build && cd build && cmake .. -DCMAKE_CXX_FLAGS="-I/tmp/kp/patch/include" && make -j4
           cp "$GITHUB_WORKSPACE/out/arch/arm64/boot/Image" ./
           ./patch
           mv -f oImage "$GITHUB_WORKSPACE/out/arch/arm64/boot/Image"
