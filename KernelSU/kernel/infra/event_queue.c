@@ -10,6 +10,35 @@
 #include <linux/wait.h>
 
 #include "infra/event_queue.h"
+#include <linux/version.h>
+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 16, 0)
+typedef unsigned int __poll_t;
+#ifndef EPOLLIN
+#define EPOLLIN POLLIN
+#endif
+#ifndef EPOLLPRI
+#define EPOLLPRI POLLPRI
+#endif
+#ifndef EPOLLOUT
+#define EPOLLOUT POLLOUT
+#endif
+#ifndef EPOLLERR
+#define EPOLLERR POLLERR
+#endif
+#ifndef EPOLLHUP
+#define EPOLLHUP POLLHUP
+#endif
+#ifndef EPOLLRDNORM
+#define EPOLLRDNORM POLLRDNORM
+#endif
+#ifndef EPOLLWRNORM
+#define EPOLLWRNORM POLLWRNORM
+#endif
+#ifndef EPOLLRDHUP
+#define EPOLLRDHUP POLLRDHUP
+#endif
+#endif
+
 
 struct ksu_event_queue_node {
     struct list_head list;

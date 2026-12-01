@@ -10,6 +10,35 @@
 #include "infra/event_queue.h"
 #include "klog.h" // IWYU pragma: keep
 #include "sulog/event.h"
+#include <linux/version.h>
+#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 16, 0)
+typedef unsigned int __poll_t;
+#ifndef EPOLLIN
+#define EPOLLIN POLLIN
+#endif
+#ifndef EPOLLPRI
+#define EPOLLPRI POLLPRI
+#endif
+#ifndef EPOLLOUT
+#define EPOLLOUT POLLOUT
+#endif
+#ifndef EPOLLERR
+#define EPOLLERR POLLERR
+#endif
+#ifndef EPOLLHUP
+#define EPOLLHUP POLLHUP
+#endif
+#ifndef EPOLLRDNORM
+#define EPOLLRDNORM POLLRDNORM
+#endif
+#ifndef EPOLLWRNORM
+#define EPOLLWRNORM POLLWRNORM
+#endif
+#ifndef EPOLLRDHUP
+#define EPOLLRDHUP POLLRDHUP
+#endif
+#endif
+
 
 static DEFINE_MUTEX(ksu_sulog_fd_lock);
 static bool ksu_sulog_fd_active;
