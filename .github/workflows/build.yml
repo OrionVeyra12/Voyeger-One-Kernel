@@ -69,7 +69,7 @@ jobs:
           ./patch || ./patch Image || true
           ls -la
           mv -f oImage "$GITHUB_WORKSPACE/out/arch/arm64/boot/Image"
-          cd "$GITHUB_WORKSPACE/out/arch/arm64/boot" && gzip -9 -c Image > Image.gz && cat Image.gz dtb > Image.gz-dtb
+          cd "$GITHUB_WORKSPACE/out/arch/arm64/boot" && gzip -9 -c Image > Image.gz && ([ -f dtb ] || find dts -name "*.dtb" | sort | xargs -r cat > dtb) && if [ -s dtb ]; then cat Image.gz dtb > Image.gz-dtb; else cp -f Image.gz Image.gz-dtb; fi
 
       - name: Pack AnyKernel3
         run: |
