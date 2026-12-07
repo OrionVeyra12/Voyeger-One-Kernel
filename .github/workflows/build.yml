@@ -50,12 +50,13 @@ jobs:
           else
             ./scripts/config --file out/.config --set-val CONFIG_LITTLE_CPU_MASK 63 --set-val CONFIG_BIG_CPU_MASK 192
           fi
-          scripts/config --file out/.config -e KSU -e KPM -e KALLSYMS -e KALLSYMS_ALL
+          scripts/config --file out/.config -e KSU -d KPM -e KALLSYMS -e KALLSYMS_ALL
           make O=out ARCH=arm64 olddefconfig
           grep -E "LITTLE_CPU_MASK|BIG_CPU_MASK" out/.config || true
           make -s -j4 O=out ARCH=arm64 CC=clang LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip LDFLAGS_vmlinux="--thinlto-jobs=2" CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi-
 
       - name: Patch Image with SukiSU KPM
+        if: false
         run: |
           git clone --depth=1 https://github.com/SukiSU-Nova/SukiSU_KernelPatch_patch.git /tmp/kp
           mkdir -p /tmp/bin && printf "#!/bin/sh\nexec /usr/bin/aarch64-linux-gnu-gcc -fno-stack-protector -fno-pic -fno-pie -fno-plt  \"\$@\"\n" > /tmp/bin/aarch64-linux-gnu-gcc && chmod +x /tmp/bin/aarch64-linux-gnu-gcc
@@ -63,7 +64,7 @@ jobs:
           sed -i "s|/root/other/ndk/android-ndk-r29|$NDK_DIR|g" /tmp/kp/build.sh /tmp/kp/patch/CMakeLists.txt 2>/dev/null || true
           sed -i "s/-Wall/-Wall -fno-stack-protector -fno-pic -fno-pie -fno-plt /g" /tmp/kp/kernel/Makefile 2>/dev/null || true
           (cd /tmp/kp && PATH="/tmp/bin:$PATH" CROSS_COMPILE=aarch64-linux-gnu- TARGET_COMPILE=aarch64-linux-gnu- ANDROID_NDK=$NDK_DIR bash build.sh)
-          # mkdir -p /tmp/kp/patch/include && find /tmp/kp -name "kptools_android.h" -exec cp -n {} /tmp/kp/patch/include/ \; 2>/dev/null || true
+         #  # mkdir -p /tmp/kp/patch/include && find /tmp/kp -name "kptools_android.h" -exec cp -n {} /tmp/kp/patch/include/ \; 2>/dev/null || true
           cd /tmp/kp/patch && mkdir -p build && cd build && cmake .. && make -j4
           cp "$GITHUB_WORKSPACE/out/arch/arm64/boot/Image" ./
           ./patch || ./patch Image || true
