@@ -288,6 +288,7 @@ jobs:
           has_sysfs_emit = os.path.exists("include/linux/sysfs.h") and "sysfs_emit" in rd("include/linux/sysfs.h")
           has_lsm_hlist = os.path.exists("include/linux/lsm_hooks.h") and "struct hlist_head" in rd("include/linux/lsm_hooks.h")
           has_sec_anon = os.path.exists("include/linux/security.h") and "security_inode_init_security_anon" in rd("include/linux/security.h")
+          has_fallthrough = any(os.path.exists(p) and re.search(r"#\s*define\s+fallthrough\b", rd(p)) for p in ("include/linux/compiler.h", "include/linux/compiler_attributes.h", "include/linux/compiler-gcc.h", "include/linux/compiler-clang.h"))
 
           pdb_h = rd("security/selinux/ss/policydb.h") if os.path.exists("security/selinux/ss/policydb.h") else ""
           avt_h = rd("security/selinux/ss/avtab.h") if os.path.exists("security/selinux/ss/avtab.h") else ""
@@ -447,6 +448,8 @@ jobs:
                       if not has_sysfs_emit and "sysfs_emit" in src and "#ifndef sysfs_emit" not in src: defs.append("#ifndef sysfs_emit\n#define sysfs_emit(b,f,...) scnprintf(b,PAGE_SIZE,f,##__VA_ARGS__)\n#endif")
                       if not has_sec_anon and "security_inode_init_security_anon" in src and "_KSU_SEC_ANON_DEFINED" not in src:
                           defs.append("#ifndef _KSU_SEC_ANON_DEFINED\n#define _KSU_SEC_ANON_DEFINED\nstruct inode;\nstruct qstr;\nstatic inline int ksu_security_inode_init_security_anon(struct inode *i,const struct qstr *n,const struct inode *c){return 0;}\n#define security_inode_init_security_anon ksu_security_inode_init_security_anon\n#endif")
+                      if not has_fallthrough and "fallthrough" in src and "#ifndef fallthrough" not in src:
+                          defs.append("#ifndef fallthrough\n#if defined(__has_attribute)\n#if __has_attribute(__fallthrough__)\n#define fallthrough __attribute__((__fallthrough__))\n#else\n#define fallthrough do {} while (0)\n#endif\n#else\n#define fallthrough do {} while (0)\n#endif\n#endif")
                       if "pde_data(" in src and "#ifndef pde_data" not in src: defs.append("#ifndef pde_data\n#define pde_data(i) PDE_DATA(i)\n#endif")
                       if any(k in src for k in ("ksys_unshare","ksys_mount","ksys_umount")) and "_KSU_KSYS_MOUNT_DEFINED" not in src:
                           defs.append("#ifndef _KSU_KSYS_MOUNT_DEFINED\n#define _KSU_KSYS_MOUNT_DEFINED\n#include <linux/version.h>\n#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 17, 0)\n#include <linux/fs.h>\n#include <linux/syscalls.h>\n#include <linux/uaccess.h>\n#define ksys_unshare(f) sys_unshare(f)\nstatic inline long ksu_ksys_mount(const char *a,const char *b,const char *c,unsigned long f,void *d){mm_segment_t o=get_fs();long r;set_fs(KERNEL_DS);r=sys_mount((char __user *)a,(char __user *)b,(char __user *)c,f,(void __user *)d);set_fs(o);return r;}\n#define ksys_mount ksu_ksys_mount\nstatic inline long ksu_ksys_umount(const char *n,int f){mm_segment_t o=get_fs();long r;set_fs(KERNEL_DS);r=sys_umount((char __user *)n,f);set_fs(o);return r;}\n#define ksys_umount ksu_ksys_umount\n#endif\n#endif")
