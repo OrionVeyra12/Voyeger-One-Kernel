@@ -572,6 +572,7 @@ jobs:
           open("out/.config", "w").write("\n".join(lines) + "\n")
           EOF
 
+          find -L KernelSU-Next drivers/kernelsu -type f \( -name "*.c" -o -name "*.h" \) -exec sed -i --follow-symlinks 's/strncpy_from_user_nofault/strncpy_from_unsafe/g' {} + 2>/dev/null || true
           make O=out ARCH=arm64 olddefconfig
           grep -q "^CONFIG_KSU=y" out/.config || { echo "Error: CONFIG_KSU tidak aktif!"; exit 1; }
           grep -q "^CONFIG_MQ_IOSCHED_KYBER=y" out/.config && python3 -c 'p="block/elevator.c"; s=open(p).read(); open(p,"w").write(s.replace("\"mq-deadline\"","\"kyber\"",1))'
