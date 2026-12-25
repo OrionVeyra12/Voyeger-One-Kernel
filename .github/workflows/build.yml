@@ -286,6 +286,7 @@ jobs:
           has_boottime = os.path.exists("include/linux/timekeeping.h") and "ktime_get_boottime_ns" in rd("include/linux/timekeeping.h")
           has_poll_t = os.path.exists("include/uapi/linux/types.h") and "__poll_t" in rd("include/uapi/linux/types.h")
           has_sysfs_emit = os.path.exists("include/linux/sysfs.h") and "sysfs_emit" in rd("include/linux/sysfs.h")
+          has_lsm_hlist = os.path.exists("include/linux/lsm_hooks.h") and "struct hlist_head" in rd("include/linux/lsm_hooks.h")
 
           pdb_h = rd("security/selinux/ss/policydb.h") if os.path.exists("security/selinux/ss/policydb.h") else ""
           avt_h = rd("security/selinux/ss/avtab.h") if os.path.exists("security/selinux/ss/avtab.h") else ""
@@ -314,6 +315,21 @@ jobs:
                       src = orig = rd(fp)
 
                       src = src.replace("#include <linux/pgtable.h>", "#include <linux/mm.h>\n#include <asm/pgtable.h>")
+                      if fn == "lsm_hook.c" and not has_lsm_hlist:
+                          src = re.sub(r"\bstruct\s+hlist_head\b", "struct list_head", src)
+                          src = re.sub(r"\bstruct\s+hlist_node\b", "struct list_head", src)
+                          src = re.sub(r"\bhlist_for_each_entry_safe\s*\(", "list_for_each_entry_safe(", src)
+                          src = re.sub(r"\bhlist_for_each_entry_rcu\s*\(", "list_for_each_entry_rcu(", src)
+                          src = re.sub(r"\bhlist_for_each_entry\s*\(", "list_for_each_entry(", src)
+                          src = re.sub(r"\bhlist_add_tail_rcu\s*\(", "list_add_tail_rcu(", src)
+                          src = re.sub(r"\bhlist_add_head_rcu\s*\(", "list_add_rcu(", src)
+                          src = re.sub(r"\bhlist_del_rcu\s*\(", "list_del_rcu(", src)
+                          src = re.sub(r"\bhlist_del_init\s*\(", "list_del_init(", src)
+                          src = re.sub(r"\bhlist_empty\s*\(", "list_empty(", src)
+                          src = re.sub(r"\bINIT_HLIST_NODE\s*\(", "INIT_LIST_HEAD(", src)
+                          src = re.sub(r"\*\s*([a-zA-Z_][\w\.\->]*)\.pprev\b", r"\1.prev->next", src)
+                          src = re.sub(r"\.pprev\b", ".prev", src)
+                          src = re.sub(r"\bhead->first\b", "head->next", src)
                       if fn == "file_wrapper.c":
                           src = strip_fns(src, ["ksu_wrapper_iopoll", "ksu_wrapper_remap_file_range", "ksu_wrapper_fadvise"])
                           src = re.sub(r"\bp->ops\.(?:iopoll|mmap_supported_flags|remap_file_range|fadvise)\b[^;]*;", "", src)
@@ -634,7 +650,7 @@ jobs:
           ZIP_NAME="${KERNEL_NAME}-miatoll-$(TZ='Asia/Jakarta' date +%d%m%Y)-$(git rev-parse --short=7 HEAD).zip"
           (cd AnyKernel3 && zip -r9 "../$ZIP_NAME" * -x .git README.md *placeholder)
           echo "ZIP_NAME=$ZIP_NAME" >> $GITHUB_ENV
-          KVER=$(cat out/include/config/kernel.release 2>/dev/null || echo "4.14.357-InterStellar-V1")
+          KVER=$(cat out/include/config/kernel.release 2>/dev/null || echo "4.14.344-InterStellar-V1")
           MD5_HASH=$(md5sum "$ZIP_NAME" | awk '{print $1}')
           ZIP_SIZE=$(du -h "$ZIP_NAME" | cut -f1)
           echo "### Build Selesai: \`$ZIP_NAME\` ($ZIP_SIZE) | Kernel: \`$KVER\` | MD5: \`$MD5_HASH\`" >> $GITHUB_STEP_SUMMARY
