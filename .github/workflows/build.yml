@@ -245,6 +245,8 @@ jobs:
 
       - name: Configure & Compile Kernel (With Perf & Adreno Tweaks)
         run: |
+          set -eo pipefail
+
           if [ -f "arch/arm64/configs/miatoll_defconfig" ]; then
             DEFCONFIG="miatoll_defconfig"
           elif [ -f "arch/arm64/configs/vendor/miatoll-perf_defconfig" ]; then
@@ -252,7 +254,14 @@ jobs:
           elif [ -f "arch/arm64/configs/vendor/xiaomi/miatoll_defconfig" ]; then
             DEFCONFIG="vendor/xiaomi/miatoll_defconfig"
           else
-            DEFCONFIG="cust_defconfig"
+            FOUND_DEFCONFIG=$(find arch/arm64/configs -name "*miatoll*defconfig" | head -n 1)
+            if [ -n "$FOUND_DEFCONFIG" ]; then
+              DEFCONFIG="${FOUND_DEFCONFIG#arch/arm64/configs/}"
+            else
+              echo "Defconfig miatoll tidak ditemukan! Daftar defconfig yang ada:"
+              find arch/arm64/configs -maxdepth 3 -name "*defconfig"
+              exit 1
+            fi
           fi
           echo "Using defconfig: $DEFCONFIG"
 
@@ -291,7 +300,7 @@ jobs:
 
           make O=out ARCH=arm64 olddefconfig
 
-          make -j$(nproc --all) O=out \
+          if ! make -j$(nproc --all) O=out \
             ARCH=arm64 \
             CC="ccache clang" \
             LD=ld.lld \
@@ -303,7 +312,11 @@ jobs:
             CROSS_COMPILE=aarch64-linux-gnu- \
             CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
             KCFLAGS="-march=armv8-a+crypto+crc -mtune=cortex-a76.cortex-a55" \
-            Image.gz dtbs dtbo.img 2>&1 | tee build.log
+            Image.gz dtbs 2>&1 | tee build.log; then
+            echo "=== COMPILE GAGAL (60 BARIS TERAKHIR build.log) ==="
+            tail -n 60 build.log
+            exit 1
+          fi
 
       - name: Pack AnyKernel3 & Upload Kernel Zip
         id: pack
