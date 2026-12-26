@@ -51,9 +51,15 @@ jobs:
       - name: Setup SDClang 14.1.5 Toolchain
         run: |
           mkdir -p "$HOME/toolchains/sdclang"
-          git clone --depth=1 https://github.com/ThankYouMario/proprietary_vendor_qcom_sdclang-14.1.5 "$HOME/toolchains/sdclang"
-          echo "$HOME/toolchains/sdclang/bin" >> $GITHUB_PATH
-          "$HOME/toolchains/sdclang/bin/clang" --version
+          git clone --depth=1 -b 14 https://github.com/ZyCromerZ/SDClang.git "$HOME/toolchains/sdclang"
+          CLANG_BIN=$(dirname "$(find "$HOME/toolchains/sdclang" -path "*/bin/clang" | head -n 1)")
+          if [ -z "$CLANG_BIN" ] || [ ! -d "$CLANG_BIN" ]; then
+            echo "Error: folder bin clang tidak ditemukan di $HOME/toolchains/sdclang"
+            exit 1
+          fi
+          echo "SDClang bin ditemukan di: $CLANG_BIN"
+          echo "$CLANG_BIN" >> $GITHUB_PATH
+          "$CLANG_BIN/clang" --version
 
       - name: Setup KernelSU-Next (Legacy + Manual Hook 4.14)
         run: |
