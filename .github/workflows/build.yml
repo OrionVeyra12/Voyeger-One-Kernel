@@ -194,53 +194,60 @@ jobs:
           import re
           from pathlib import Path
 
-          # 1. Patch kgsl_pwrctrl.c: bus_split=false & idle_timer=100
+          # 1. Patch kgsl_pwrctrl.c: bus_split=false & idle_timer=100 (multi-line CAF 4.14)
           pwrctrl = Path("drivers/gpu/msm/kgsl_pwrctrl.c")
           if pwrctrl.exists():
               txt = pwrctrl.read_text()
               orig = txt
 
               txt = re.sub(
-                  r'(pwr->bus_control\s*=\s*of_property_read_bool\([^;]+\);)',
+                  r'(pwr->bus_control\s*=\s*[^;]+;)',
                   r'\1\n\tpwr->bus_control = false;',
                   txt,
-                  count=1
+                  count=1,
+                  flags=re.DOTALL
               )
 
               txt = re.sub(
-                  r'(of_property_read_u32\([^;]+,\s*"qcom,idle-timeout"\s*,\s*&pwr->interval_timeout\)\s*\)\s*pwr->interval_timeout\s*=\s*\d+;)',
+                  r'(of_property_read_u32\s*\([^;]*?"qcom,idle-timeout"[^;]*?\)\s*\)\s*[^;]+;)',
                   r'\1\n\tpwr->interval_timeout = 100;',
                   txt,
-                  count=1
+                  count=1,
+                  flags=re.DOTALL
               )
 
               if txt != orig:
                   pwrctrl.write_text(txt)
                   print("[PATCHED] KGSL bus_split=false & idle_timer=100 diterapkan")
               else:
-                  print("[SKIP] Anchor DT bus_control/idle-timeout tidak cocok, melewati patch kgsl_pwrctrl.c")
+                  print("[SKIP] Anchor DT tidak cocok, baris terkait di kgsl_pwrctrl.c:")
+                  for line in txt.splitlines():
+                      if "bus_control" in line or "idle-timeout" in line or "interval_timeout" in line:
+                          print("  ", line.strip())
           else:
               print("[SKIP] drivers/gpu/msm/kgsl_pwrctrl.c tidak ditemukan")
 
-          # 2. Patch adreno.c: popp=false secara default
-          adreno = Path("drivers/gpu/msm/adreno.c")
-          if adreno.exists():
-              txt = adreno.read_text()
+          # 2. Patch adreno_a6xx.c & adreno.c: popp=false secara default
+          popp_patched = False
+          for target in ["drivers/gpu/msm/adreno_a6xx.c", "drivers/gpu/msm/adreno.c"]:
+              p = Path(target)
+              if not p.exists():
+                  continue
+              txt = p.read_text()
               orig = txt
-
+              txt = txt.replace("ADRENO_FEATURE(ADRENO_POPP)", "0")
               txt = re.sub(
                   r'(set_bit\(ADRENO_POPP,\s*&adreno_dev->features\);)',
                   r'// \1 (disabled by InterStellar tweak)',
                   txt
               )
-
               if txt != orig:
-                  adreno.write_text(txt)
-                  print("[PATCHED] Adreno POPP dimatikan secara default")
-              else:
-                  print("[SKIP] ADRENO_POPP tidak ditemukan di adreno.c")
-          else:
-              print("[SKIP] drivers/gpu/msm/adreno.c tidak ditemukan")
+                  p.write_text(txt)
+                  print(f"[PATCHED] Adreno POPP dimatikan di {target}")
+                  popp_patched = True
+
+          if not popp_patched:
+              print("[SKIP] ADRENO_POPP tidak ditemukan di adreno_a6xx.c / adreno.c")
           EOF
 
       - name: Configure & Compile Kernel (With Perf & Adreno Tweaks)
@@ -258,8 +265,7 @@ jobs:
             if [ -n "$FOUND_DEFCONFIG" ]; then
               DEFCONFIG="${FOUND_DEFCONFIG#arch/arm64/configs/}"
             else
-              echo "Defconfig miatoll tidak ditemukan! Daftar defconfig yang ada:"
-              find arch/arm64/configs -maxdepth 3 -name "*defconfig"
+              echo "Defconfig miatoll tidak ditemukan!"
               exit 1
             fi
           fi
@@ -300,7 +306,7 @@ jobs:
 
           make O=out ARCH=arm64 olddefconfig
 
-          if ! make -j$(nproc --all) O=out \
+          make -j$(nproc --all) O=out \
             ARCH=arm64 \
             CC="ccache clang" \
             LD=ld.lld \
@@ -311,12 +317,51 @@ jobs:
             STRIP=llvm-strip \
             CROSS_COMPILE=aarch64-linux-gnu- \
             CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
-            KCFLAGS="-march=armv8-a+crypto+crc -mtune=cortex-a76.cortex-a55" \
-            Image.gz dtbs 2>&1 | tee build.log; then
-            echo "=== COMPILE GAGAL (60 BARIS TERAKHIR build.log) ==="
-            tail -n 60 build.log
-            exit 1
+            KCFLAGS="-march=armv8-a+crypto+crc -mtune=cortex-a76" \
+            Image.gz dtbs 2>&1 | tee build.log
+
+      - name: Separate Error, Error1, Error2 & Warning Logs
+        if: always()
+        run: |
+          mkdir -p logs
+          if [ -f "build.log" ]; then
+            cp -f build.log logs/build.log
+            grep -iE "error:|fatal error:|undefined reference|ld\.lld: error:" build.log > logs/error.txt || true
+            grep -E "\*\*\* .* Error 1" build.log > logs/error1.txt || true
+            grep -E "\*\*\* .* Error 2" build.log > logs/error2.txt || true
+            grep -iE "warning:" build.log > logs/warning.txt || true
+
+            echo "=== RINGKASAN LOG ==="
+            wc -l logs/error.txt logs/error1.txt logs/error2.txt logs/warning.txt
+
+            if [ -s "logs/error.txt" ]; then
+              echo "=== ISI error.txt ==="
+              cat logs/error.txt
+            fi
           fi
+
+      - name: Upload Separated Logs (error, error1, error2, warning)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs-${{ github.run_number }}
+          path: logs/
+          retention-days: 5
+
+      - name: Send Error Logs to Telegram on Failure
+        if: failure() && env.TELEGRAM_BOT_TOKEN != '' && env.CHAT_ID != ''
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CHAT_ID: ${{ secrets.CHAT_ID }}
+        run: |
+          for f in logs/error.txt logs/error1.txt logs/error2.txt logs/warning.txt; do
+            if [ -s "$f" ]; then
+              curl -s -F document=@"$f" \
+                "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendDocument" \
+                -F chat_id="${CHAT_ID}" \
+                -F caption="❌ ${KERNEL_NAME} Run #${{ github.run_number }} - $(basename "$f")" > /dev/null
+            fi
+          done
 
       - name: Pack AnyKernel3 & Upload Kernel Zip
         id: pack
@@ -381,11 +426,3 @@ jobs:
             -F chat_id="${CHAT_ID}" \
             -F "caption=✅ *${KERNEL_NAME}* (${DEVICE}) berhasil di-compile!%0ACompiler: SDClang 14.1.5 + ThinLTO%0ATweaks: Adreno KGSL | WALT | Kyber | TCP BBR%0ARoot: KernelSU-Next (Legacy Manual Hook)" \
             -F parse_mode="Markdown"
-
-      - name: Upload Build Log on Failure
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: build-log-failed
-          path: build.log
-          retention-days: 3
