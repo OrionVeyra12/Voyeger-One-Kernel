@@ -1,0 +1,93 @@
+name: Test CPULLVM Toolchain (4.14)
+
+on:
+  workflow_dispatch:
+    inputs:
+      linker:
+        description: 'Pilih Linker (lld atau eld)'
+        required: true
+        default: 'lld'
+        type: choice
+        options:
+          - lld
+          - eld
+
+jobs:
+  build-cpullvm:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout Kernel Source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install Dependencies & GNU Cross Binutils
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison build-essential ccache curl flex \
+            libssl-dev libelf-dev python3 zstd xz-utils \
+            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
+
+      - name: Download Latest CPULLVM Release
+        run: |
+          mkdir -p "$HOME/cpullvm"
+          URL=$(curl -s https://api.github.com/repos/qualcomm/cpullvm-toolchain/releases/latest \
+            | grep -oE 'https://[^"]+Linux-x86_64-Ubuntu24\.tar\.xz' | head -n 1)
+          echo "Downloading: $URL"
+          curl -L "$URL" -o cpullvm.tar.xz
+          tar -xf cpullvm.tar.xz -C "$HOME/cpullvm" --strip-components=1
+          "$HOME/cpullvm/bin/clang" --version
+
+      - name: Configure Defconfig & Disable LTO
+        run: |
+          export PATH="$HOME/cpullvm/bin:$PATH"
+          make O=out ARCH=arm64 vendor/sdmsteppe-perf_defconfig vendor/xiaomi/miatoll.config
+          ./scripts/config --file out/.config \
+            -d LTO \
+            -d LTO_CLANG \
+            -d THINLTO \
+            -e CFI_PERMISSIVE
+
+      - name: Compile Kernel with CPULLVM
+        id: build
+        continue-on-error: true
+        run: |
+          export PATH="$HOME/cpullvm/bin:$PATH"
+          LINKER_BIN="ld.${{ inputs.linker }}"
+          make -j$(nproc --all) O=out \
+            ARCH=arm64 \
+            CC=clang \
+            LD="$LINKER_BIN" \
+            AR=llvm-ar \
+            NM=llvm-nm \
+            OBJCOPY=llvm-objcopy \
+            OBJDUMP=llvm-objdump \
+            STRIP=llvm-strip \
+            READELF=llvm-readelf \
+            HOSTCC=clang \
+            HOSTCXX=clang++ \
+            CLANG_TRIPLE=aarch64-linux-gnu- \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
+            KCFLAGS="-Wno-error" \
+            2>&1 | tee build.log
+
+      - name: Split Error & Warning Logs
+        if: always()
+        run: |
+          mkdir -p logs
+          grep -E "error:|undefined reference|ld\.(lld|eld): error" build.log > logs/error.log || true
+          grep -E "warning:" build.log > logs/warning.log || true
+          echo "Total Error: $(wc -l < logs/error.log)" >> $GITHUB_STEP_SUMMARY
+          echo "Total Warning: $(wc -l < logs/warning.log)" >> $GITHUB_STEP_SUMMARY
+          head -n 30 logs/error.log >> $GITHUB_STEP_SUMMARY || true
+
+      - name: Upload Test Logs & Image Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cpullvm-test-results
+          path: |
+            logs/
+            out/arch/arm64/boot/Image.gz-dtb
+          if-no-files-found: ignore
