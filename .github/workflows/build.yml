@@ -16,8 +16,8 @@ env:
   DEVICE: miatoll
   ARCH: arm64
   SUBARCH: arm64
-  KBUILD_BUILD_USER: ZyraX
-  KBUILD_BUILD_HOST: Github
+  KBUILD_BUILD_USER: OrionVeyra
+  KBUILD_BUILD_HOST: ArchLinux
 
 jobs:
   build:
@@ -71,7 +71,7 @@ jobs:
 
           # 0. Fix header __poll_t, EPOLLIN, EPOLLRDNORM di KernelSU-Next untuk Linux 4.14
           types_blob = ""
-          for tf in ["include/uapi/linux/types.h", "include/linux/types.h"]:
+          for tf in ["include/uapi/linux/types.h", "include/linux/types.h", "drivers/kernelsu/infra/event_queue.h"]:
               if Path(tf).exists():
                   types_blob += Path(tf).read_text()
           has_poll_t = "__poll_t" in types_blob
@@ -402,7 +402,7 @@ jobs:
           grep -E "CONFIG_CC_IS_|CONFIG_LD_IS_|CONFIG_LTO|CONFIG_THINLTO" out/.config || true
 
           make -j$(nproc --all) "${MAKE_ARGS[@]}" \
-            KCFLAGS="-march=armv8-a+crypto+crc -mtune=cortex-a76" \
+            KCFLAGS="-march=armv8-a+crypto+crc -mtune=cortex-a76 -Wno-vectorizer-no-neon -Wno-declaration-after-statement -Wno-unused-variable -Wno-typedef-redefinition -Wno-void-pointer-to-int-cast -Wno-unused-function" \
             Image.gz dtbs 2>&1 | tee build.log
 
       - name: Separate Error, Error1, Error2 & Warning Logs (Outer Summary)
