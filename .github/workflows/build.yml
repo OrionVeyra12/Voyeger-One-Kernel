@@ -678,38 +678,49 @@ jobs:
           name: build-log-error
           path: build.log
 
-      - name: Pack AnyKernel3 & Upload Kernel Zip
+            - name: Pack AnyKernel3 & Upload Kernel Zip
         env:
           BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
+          rm -rf AnyKernel3 tmp_ak3
+          git clone --depth=1 --filter=blob:none --sparse -b a https://github.com/OrionVeyra12/kernel_xiaomi_sm6250.git tmp_ak3
+          git -C tmp_ak3 sparse-checkout set AnyKernel3
+          mv tmp_ak3/AnyKernel3 ./AnyKernel3
+          rm -rf tmp_ak3 AnyKernel3/*.zip AnyKernel3/*.img AnyKernel3/dtb AnyKernel3/dtbo
+
           for img in Image.gz-dtb Image.gz Image; do
             [ -f "out/arch/arm64/boot/$img" ] && cp "out/arch/arm64/boot/$img" AnyKernel3/ && break
           done
           ls AnyKernel3/Image* >/dev/null 2>&1 || { echo "Error: Image tidak ditemukan"; exit 1; }
+
           if [ -f out/arch/arm64/boot/dtb.img ]; then
             cp out/arch/arm64/boot/dtb.img AnyKernel3/dtb
           elif ls out/arch/arm64/boot/dts/qcom/*.dtb >/dev/null 2>&1; then
             cat out/arch/arm64/boot/dts/qcom/*.dtb > AnyKernel3/dtb
           fi
           [ -f out/arch/arm64/boot/dtbo.img ] && cp out/arch/arm64/boot/dtbo.img AnyKernel3/dtbo
-          ls -lh AnyKernel3/Image* AnyKernel3/dtb* 2>/dev/null || true
+
+          ls -lh AnyKernel3/
           if [ -f AnyKernel3/anykernel.sh ]; then
-            sed -i "s|^kernel\.string=.*|kernel.string=${KERNEL_NAME} by ${BUILD_USER}|" AnyKernel3/anykernel.sh
+            sed -i "s|^kernel\.string=.*|kernel.string=${KERNEL_NAME} Kernel|" AnyKernel3/anykernel.sh
             sed -i 's|^BLOCK=.*|BLOCK=auto;|' AnyKernel3/anykernel.sh
             sed -i 's|^IS_SLOT_DEVICE=.*|IS_SLOT_DEVICE=auto;|' AnyKernel3/anykernel.sh
           fi
-          ZIP_NAME="${KERNEL_NAME}-miatoll-$(TZ='Asia/Jakarta' date +%d%m%Y)-$(git rev-parse --short=7 HEAD).zip"
+
+          ZIP_NAME="${KERNEL_NAME}-miatoll-$(TZ='Asia/Jakarta' date +%Y%m%d-%H%M).zip"
           (cd AnyKernel3 && zip -r9 "../$ZIP_NAME" * -x .git README.md *placeholder)
           echo "ZIP_NAME=$ZIP_NAME" >> $GITHUB_ENV
-          KVER=$(cat out/include/config/kernel.release 2>/dev/null || echo "4.14.344-InterStellar-V1")
+
+          KVER=$(cat out/include/config/kernel.release 2>/dev/null || echo "4.14")
           MD5_HASH=$(md5sum "$ZIP_NAME" | awk '{print $1}')
           ZIP_SIZE=$(du -h "$ZIP_NAME" | cut -f1)
-          echo "### Build Selesai: \`$ZIP_NAME\` ($ZIP_SIZE) | Kernel: \`$KVER\` | MD5: \`$MD5_HASH\`" >> $GITHUB_STEP_SUMMARY
+          echo "### Build Selesai: \`$ZIP_NAME\` ($ZIP_SIZE)" >> $GITHUB_STEP_SUMMARY
+
           if [ -n "$BOT_TOKEN" ] && [ -n "$CHAT_ID" ]; then
             curl -fsSL -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendDocument" \
               -F chat_id="${CHAT_ID}" -F document=@"${ZIP_NAME}" -F parse_mode="HTML" \
-              -F caption="🚀 <b>${KERNEL_NAME} Build Succeeded!</b>%0A🐧 <code>${KVER}</code> | 📦 ${ZIP_SIZE}%0A🔐 MD5: <code>${MD5_HASH}</code>" || true
+              -F caption="🚀 <b>${KERNEL_NAME} Build Success!</b>%0A📱 Device: miatoll%0A🐧 Kernel: ${KVER}%0A📦 File: <code>${ZIP_NAME}</code> (${ZIP_SIZE})%0A🔑 MD5: <code>${MD5_HASH}</code>"
           fi
 
       - name: Upload Kernel Zip
