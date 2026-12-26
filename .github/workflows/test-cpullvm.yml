@@ -1,10 +1,18 @@
-name: Test CPULLVM Toolchain (4.14)
+name: Build Kernel (Voyeger-One)
 
 on:
   workflow_dispatch:
     inputs:
+      toolchain:
+        description: 'Pilih Toolchain'
+        required: true
+        default: 'sdclang'
+        type: choice
+        options:
+          - sdclang
+          - cpullvm
       linker:
-        description: 'Pilih Linker (lld atau eld)'
+        description: 'Pilih Linker (untuk CPULLVM)'
         required: true
         default: 'lld'
         type: choice
@@ -13,47 +21,67 @@ on:
           - eld
 
 jobs:
-  build-cpullvm:
+  build:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout Kernel Source
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
+          submodules: recursive
 
       - name: Install Dependencies & GNU Cross Binutils
         run: |
           sudo apt-get update
-          sudo apt-get install -y bc bison build-essential ccache curl flex \
-            libssl-dev libelf-dev python3 zstd xz-utils \
+          sudo apt-get install -y bc bison build-essential ccache curl flex git \
+            libssl-dev libelf-dev python3 zstd xz-utils zip \
             gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
 
-      - name: Download Latest CPULLVM Release
+      - name: Setup KernelSU-Next (Jika Belum Ada)
         run: |
-          mkdir -p "$HOME/cpullvm"
-          URL=$(curl -s https://api.github.com/repos/qualcomm/cpullvm-toolchain/releases/latest \
-            | grep -oE 'https://[^"]+Linux-x86_64-Ubuntu24\.tar\.xz' | head -n 1)
-          echo "Downloading: $URL"
-          curl -L "$URL" -o cpullvm.tar.xz
-          tar -xf cpullvm.tar.xz -C "$HOME/cpullvm" --strip-components=1
-          "$HOME/cpullvm/bin/clang" --version
+          if [ ! -f drivers/kernelsu/Kconfig ]; then
+            curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -s v3.4.0-legacy
+          fi
 
-      - name: Configure Defconfig & Disable LTO
+      - name: Setup Toolchain (${{ inputs.toolchain || 'sdclang' }})
         run: |
-          export PATH="$HOME/cpullvm/bin:$PATH"
-          make O=out ARCH=arm64 vendor/sdmsteppe-perf_defconfig vendor/xiaomi/miatoll.config
+          TOOLCHAIN="${{ inputs.toolchain || 'sdclang' }}"
+          if [ "$TOOLCHAIN" = "cpullvm" ]; then
+            mkdir -p "$HOME/cpullvm"
+            URL=$(curl -s https://api.github.com/repos/qualcomm/cpullvm-toolchain/releases/latest \
+              | grep -oE 'https://[^"]+Linux-x86_64-Ubuntu24\.tar\.xz' | head -n 1)
+            echo "Downloading CPULLVM: $URL"
+            curl -L "$URL" -o cpullvm.tar.xz
+            tar -xf cpullvm.tar.xz -C "$HOME/cpullvm" --strip-components=1
+            echo "$HOME/cpullvm/bin" >> $GITHUB_PATH
+            "$HOME/cpullvm/bin/clang" --version
+          else
+            mkdir -p "$HOME/sdclang"
+            # Ganti URL di bawah jika di build.yml lamamu memakai mirror SDClang 14.1.5 lain
+            git clone --depth=1 https://github.com/ZyCromerZ/SDClang.git -b 14.1.5 "$HOME/sdclang"
+            echo "$HOME/sdclang/bin" >> $GITHUB_PATH
+            "$HOME/sdclang/bin/clang" --version
+          fi
+
+      - name: Configure Defconfig
+        run: |
+          make O=out ARCH=arm64 vendor/sdmsteppe-perf_defconfig vendor/xiaomi/miatoll.config 2>&1 | tee build.log
           ./scripts/config --file out/.config \
             -d LTO \
             -d LTO_CLANG \
-            -d THINLTO \
-            -e CFI_PERMISSIVE
+            -d THINLTO
 
-      - name: Compile Kernel with CPULLVM
-        id: build
+      - name: Compile Kernel
+        id: compile
         continue-on-error: true
         run: |
-          export PATH="$HOME/cpullvm/bin:$PATH"
-          LINKER_BIN="ld.${{ inputs.linker }}"
+          TOOLCHAIN="${{ inputs.toolchain || 'sdclang' }}"
+          LINKER_BIN="ld.${{ inputs.linker || 'lld' }}"
+          EXTRA_FLAGS=""
+          if [ "$TOOLCHAIN" = "cpullvm" ]; then
+            EXTRA_FLAGS='KCFLAGS="-Wno-error"'
+          fi
+
           make -j$(nproc --all) O=out \
             ARCH=arm64 \
             CC=clang \
@@ -69,25 +97,49 @@ jobs:
             CLANG_TRIPLE=aarch64-linux-gnu- \
             CROSS_COMPILE=aarch64-linux-gnu- \
             CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
-            KCFLAGS="-Wno-error" \
-            2>&1 | tee build.log
+            $EXTRA_FLAGS \
+            2>&1 | tee -a build.log
 
-      - name: Split Error & Warning Logs
+      - name: Split Logs & Outer Summary
         if: always()
         run: |
           mkdir -p logs
-          grep -E "error:|undefined reference|ld\.(lld|eld): error" build.log > logs/error.log || true
+          touch build.log
+          grep -E "error:|can't open file|undefined reference|ld\.(lld|eld): error" build.log > logs/error.log || true
+          sed -n '1,100p' logs/error.log > logs/error1.log || true
+          sed -n '101,250p' logs/error.log > logs/error2.log || true
           grep -E "warning:" build.log > logs/warning.log || true
-          echo "Total Error: $(wc -l < logs/error.log)" >> $GITHUB_STEP_SUMMARY
-          echo "Total Warning: $(wc -l < logs/warning.log)" >> $GITHUB_STEP_SUMMARY
-          head -n 30 logs/error.log >> $GITHUB_STEP_SUMMARY || true
 
-      - name: Upload Test Logs & Image Artifact
+          {
+            echo "### Ringkasan Build (${{ inputs.toolchain \vert{}\vert{} 'sdclang' }} / ld.${{ inputs.linker || 'lld' }})"
+            echo "- **Total Error:** $(wc -l < logs/error.log)"
+            echo "- **Total Warning:** $(wc -l < logs/warning.log)"
+            echo ""
+            if [ -s logs/error.log ]; then
+              echo "#### Cuplikan Error Awal"
+              echo '```text'
+              head -n 30 logs/error.log
+              echo '```'
+            fi
+          } >> $GITHUB_STEP_SUMMARY
+
+      - name: Package AnyKernel3 (Tanpa dtbo.img)
+        if: hashFiles('out/arch/arm64/boot/Image.gz-dtb') != ''
+        run: |
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git AnyKernel3
+          rm -rf AnyKernel3/.git AnyKernel3/modules AnyKernel3/patch AnyKernel3/ramdisk
+          cp out/arch/arm64/boot/Image.gz-dtb AnyKernel3/
+          rm -f AnyKernel3/dtbo.img
+          cd AnyKernel3
+          ZIP_NAME="Voyeger-One-${{ inputs.toolchain || 'sdclang' }}-$(date +%Y%m%d-%H%M).zip"
+          zip -r9 "../$ZIP_NAME" * -x .git README.md *placeholder
+
+      - name: Upload Build Artifacts & Logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: cpullvm-test-results
+          name: Voyeger-One-${{ inputs.toolchain || 'sdclang' }}-artifacts
           path: |
             logs/
-            out/arch/arm64/boot/Image.gz-dtb
+            *.zip
           if-no-files-found: ignore
