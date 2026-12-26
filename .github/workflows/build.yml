@@ -486,12 +486,37 @@ jobs:
           # Manual Hooks untuk KernelSU-Next
           if os.path.exists("fs/exec.c") and "ksu_handle_execveat" not in rd("fs/exec.c"):
               t = rd("fs/exec.c")
-              d = "\n#ifdef CONFIG_KSU\n" + ("extern bool ksu_execveat_hook __read_mostly;\n" if "ksu_execveat_hook" in ksu_src else "") + "extern int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);\n" + ("extern int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);\n" if re.search(r"\bint\s+ksu_handle_execveat_sucompat\s*\(", ksu_src) else "") + "#endif\n\n"
-              c = "\n#ifdef CONFIG_KSU\n" + ("\tif (unlikely(ksu_execveat_hook)) ksu_handle_execveat(&fd, &filename, &argv, &envp, &flags); else ksu_handle_execveat_sucompat(&fd, &filename, &argv, &envp, &flags);\n" if ("ksu_execveat_hook" in ksu_src and re.search(r"\bint\s+ksu_handle_execveat_sucompat\s*\(", ksu_src)) else "\tksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);\n") + "#endif\n"
-              m = re.search(r"(static\s+int\s+do_execveat_common\s*\([^)]*\)\s*\{)", t)
-              if m:
-                  sub = re.sub(r"(if\s*\(\s*IS_ERR\s*\(\s*filename\s*\)\s*\)\s*return\s+PTR_ERR\s*\(\s*filename\s*\)\s*;)", r"\1" + c, t[m.start():], count=1)
-                  wr("fs/exec.c", t[:m.start()] + d + sub)
+              has_ex = bool(re.search(r"\bint\s+ksu_handle_execveat\s*\(", ksu_src))
+              has_ex_su = bool(re.search(r"\bint\s+ksu_handle_execveat_sucompat\s*\(", ksu_src))
+              has_ex_ksud = bool(re.search(r"\bint\s+ksu_handle_execveat_ksud\s*\(", ksu_src))
+              has_ex_hook = bool(re.search(r"\bbool\s+ksu_execveat_hook\b", ksu_src))
+              decls, calls = [], []
+              if has_ex_hook:
+                  decls.append("extern bool ksu_execveat_hook __read_mostly;")
+              if has_ex:
+                  decls.append("extern int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);")
+                  if has_ex_su:
+                      decls.append("extern int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);")
+                      if has_ex_hook:
+                          calls.append("\tif (unlikely(ksu_execveat_hook)) ksu_handle_execveat(&fd, &filename, &argv, &envp, &flags); else ksu_handle_execveat_sucompat(&fd, &filename, &argv, &envp, &flags);")
+                      else:
+                          calls.append("\tksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);")
+                  else:
+                      calls.append("\tksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);")
+              else:
+                  if has_ex_ksud:
+                      decls.append("extern int ksu_handle_execveat_ksud(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);")
+                      calls.append("\tif (unlikely(ksu_execveat_hook)) ksu_handle_execveat_ksud(&fd, &filename, &argv, &envp, &flags);" if has_ex_hook else "\tksu_handle_execveat_ksud(&fd, &filename, &argv, &envp, &flags);")
+                  if has_ex_su:
+                      decls.append("extern int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr, void *argv, void *envp, int *flags);")
+                      calls.append("\tksu_handle_execveat_sucompat(&fd, &filename, &argv, &envp, &flags);")
+              if decls and calls:
+                  d = "\n#ifdef CONFIG_KSU\n" + "\n".join(decls) + "\n#endif\n\n"
+                  c = "\n#ifdef CONFIG_KSU\n" + "\n".join(calls) + "\n#endif\n"
+                  m = re.search(r"(static\s+int\s+do_execveat_common\s*\([^)]*\)\s*\{)", t)
+                  if m:
+                      sub = re.sub(r"(if\s*\(\s*IS_ERR\s*\(\s*filename\s*\)\s*\)\s*return\s+PTR_ERR\s*\(\s*filename\s*\)\s*;)", r"\1" + c, t[m.start():], count=1)
+                      wr("fs/exec.c", t[:m.start()] + d + sub)
 
           hooks = [
               ("fs/open.c", "ksu_handle_faccessat", r"((?:SYSCALL_DEFINE3\s*\(\s*faccessat\b[^)]*\)|long\s+do_faccessat\s*\([^)]*\))\s*\{)", r"(\n\s*if\s*\(\s*mode\s*&\s*~S_IRWXO\s*\))", "\n#ifdef CONFIG_KSU\nextern int ksu_handle_faccessat(int *dfd, const char __user **filename_user, int *mode, int *flags);\n#endif\n\n", "\n#ifdef CONFIG_KSU\n\tksu_handle_faccessat(&dfd, &filename, &mode, NULL);\n#endif\n"),
@@ -524,9 +549,16 @@ jobs:
                   ns += "\n#include <linux/uaccess.h>\nint path_mount(const char *dev,struct path *p,const char *tp,unsigned long fl,void *dp){char *b=(char *)__get_free_page(GFP_KERNEL),*dn;mm_segment_t o;long r;if(!b)return -ENOMEM;dn=d_path(p,b,PAGE_SIZE);if(IS_ERR(dn)){free_page((unsigned long)b);return PTR_ERR(dn);}o=get_fs();set_fs(KERNEL_DS);r=do_mount(dev,(const char __user *)dn,tp,fl,dp);set_fs(o);free_page((unsigned long)b);return (int)r;}\n"
               wr("fs/namespace.c", ns)
 
-          wr("kernel/ksu_compat_414.c", "#include <linux/compiler.h>\n#include <linux/types.h>\n#include <linux/fs.h>\n#include <linux/syscalls.h>\n#include <linux/seccomp.h>\n#include <linux/sched.h>\n#include <asm/ptrace.h>\n#ifndef CONFIG_ARCH_HAS_SYSCALL_WRAPPER\nlong __arm64_sys_close(const struct pt_regs *r){return sys_close((unsigned int)r->regs[0]);}\nlong __arm64_sys_unshare(const struct pt_regs *r){return sys_unshare((unsigned long)r->regs[0]);}\nlong __arm64_sys_setns(const struct pt_regs *r){return sys_setns((int)r->regs[0],(int)r->regs[1]);}\n#endif\nvoid seccomp_filter_release(struct task_struct *t){\n#ifdef CONFIG_SECCOMP_FILTER\nput_seccomp_filter(t);t->seccomp.filter=NULL;\n#endif\n}\n__weak int ksu_handle_faccessat(int *d,const char __user **f,int *m,int *fl){return 0;}\n__weak int ksu_handle_vfs_read(struct file **f,char __user **b,size_t *c,loff_t **p){return 0;}\n__weak int ksu_handle_stat(int *d,const char __user **f,int *fl){return 0;}\n")
-          if os.path.exists("kernel/Makefile") and "ksu_compat_414.o" not in rd("kernel/Makefile"):
-              wr("kernel/Makefile", rd("kernel/Makefile") + "\nobj-$(CONFIG_KSU) += ksu_compat_414.o\n")
+          has_reboot_fn = bool(re.search(r"\bint\s+ksu_handle_reboot\s*\(", ksu_src))
+          reboot_stub = "extern int ksu_handle_reboot(int magic1,int magic2,unsigned int cmd,void __user **arg);\n__weak int ksu_handle_sys_reboot(int magic1,int magic2,unsigned int cmd,void __user **arg){return ksu_handle_reboot(magic1,magic2,cmd,arg);}\n" if has_reboot_fn else "__weak int ksu_handle_sys_reboot(int magic1,int magic2,unsigned int cmd,void __user **arg){return 0;}\n"
+
+          wr("kernel/ksu_compat_414.c", "#include <linux/compiler.h>\n#include <linux/types.h>\n#include <linux/fs.h>\n#include <linux/syscalls.h>\n#include <linux/seccomp.h>\n#include <linux/sched.h>\n#include <asm/ptrace.h>\nstruct filename;\n#ifndef CONFIG_ARCH_HAS_SYSCALL_WRAPPER\nlong __arm64_sys_close(const struct pt_regs *r){return sys_close((unsigned int)r->regs[0]);}\nlong __arm64_sys_unshare(const struct pt_regs *r){return sys_unshare((unsigned long)r->regs[0]);}\nlong __arm64_sys_setns(const struct pt_regs *r){return sys_setns((int)r->regs[0],(int)r->regs[1]);}\n#endif\nvoid seccomp_filter_release(struct task_struct *t){\n#ifdef CONFIG_SECCOMP_FILTER\nput_seccomp_filter(t);t->seccomp.filter=NULL;\n#endif\n}\n__weak int ksu_handle_execveat(int *fd,struct filename **f,void *a,void *e,int *fl){return 0;}\n__weak int ksu_handle_faccessat(int *d,const char __user **f,int *m,int *fl){return 0;}\n__weak int ksu_handle_vfs_read(struct file **f,char __user **b,size_t *c,loff_t **p){return 0;}\n__weak int ksu_handle_stat(int *d,const char __user **f,int *fl){return 0;}\n__weak int ksu_handle_setresuid(uid_t r,uid_t e,uid_t s){return 0;}\n__weak int ksu_handle_input_handle_event(unsigned int *t,unsigned int *c,int *v){return 0;}\n__weak int ksu_handle_devpts(struct inode *i){return 0;}\n" + reboot_stub)
+          wr("kernel/walt_compat.c", "#include <linux/types.h>\n__weak unsigned int sysctl_sched_many_wakeup_threshold = 4;\n__weak unsigned int sysctl_sched_conservative_pl = 0;\n")
+          if os.path.exists("kernel/Makefile"):
+              km = rd("kernel/Makefile")
+              if "ksu_compat_414.o" not in km: km += "\nobj-$(CONFIG_KSU) += ksu_compat_414.o\n"
+              if "walt_compat.o" not in km: km += "\nobj-y += walt_compat.o\n"
+              wr("kernel/Makefile", km)
           EOF
 
           if [ -f drivers/kernelsu/manager/pkg_observer.c ]; then
