@@ -678,7 +678,7 @@ jobs:
           name: build-log-error
           path: build.log
 
-            - name: Pack AnyKernel3 & Upload Kernel Zip
+      - name: Pack AnyKernel3 & Upload Kernel Zip
         env:
           BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
