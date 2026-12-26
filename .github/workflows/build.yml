@@ -84,7 +84,7 @@ jobs:
           ktxt = rd(ksu_kc)
           msyms = re.findall(r"^\s*config\s+(KSU_[A-Z0-9_]*MANUAL[A-Z0-9_]*)", ktxt, re.M)
           if msyms and "choice" in ktxt:
-              wr(ksu_kc, re.sub(r"(^\s*default\s+)KSU_[A-Z0-9_]*(?:HOOK|KPROBE|SYSCALL)[A-Z0-9_]*", rf"\g<1>{msyms[0]}", ktxt, flags=re.M))
+              wr(ksu_kc, re.sub(r"(^\s*default\s+)KSU_[A-Z0-9_]*(?:HOOK|KPROBE|SYSCALL|TRACEPOINT)[A-Z0-9_]*", rf"\g<1>{msyms[0]}", ktxt, flags=re.M))
 
           def find_brace(s, i):
               d = 0
@@ -317,6 +317,18 @@ jobs:
                       if fp in seen: continue
                       seen.add(fp)
                       src = orig = rd(fp)
+
+                      # Guard NULL sys_call_table agar tidak panic saat /init berjalan
+                      if fn.endswith(".c") and "registered syscall hook for nr=" in src:
+                          m_sc = re.search(r"^[ \t]*(?:static\s+)?(void|int)\s+[a-zA-Z_]\w*\s*\([^;{}]*\)\s*\{", src, re.M)
+                          for m_fn in re.finditer(r"^[ \t]*(?:static\s+)?(void|int)\s+[a-zA-Z_]\w*\s*\([^;{}]*\)\s*\{", src, re.M):
+                              bs = m_fn.end() - 1
+                              be = find_brace(src, bs)
+                              if be != -1 and "registered syscall hook for nr=" in src[bs:be]:
+                                  ret_stmt = "return;" if m_fn.group(1) == "void" else "return -ENOENT;"
+                                  guard = f"\n\tif (!sys_call_table) {{\n\t\tpr_warn(\"KernelSU: sys_call_table is NULL, skipping syscall hook\\n\");\n\t\t{ret_stmt}\n\t}}\n"
+                                  src = src[:bs+1] + guard + src[bs+1:]
+                                  break
 
                       src = src.replace("#include <linux/pgtable.h>", "#include <linux/mm.h>\n#include <asm/pgtable.h>")
                       if fn == "lsm_hook.c" and not has_lsm_hlist:
@@ -609,7 +621,7 @@ jobs:
 
           ./scripts/config --file out/.config \
             -e OVERLAY_FS -e KALLSYMS -e KALLSYMS_ALL -d LOCALVERSION_AUTO --set-str LOCALVERSION "-${KERNEL_NAME}" \
-            -e PSTORE -e PSTORE_CONSOLE -e PSTORE_PMSG -e PSTORE_RAM -e PSTORE_DEFLATE_COMPRESS -e PSTORE_DEFLATE_COMPRESS_DEFAULT -d PSTORE_ZSTD_COMPRESS -d PSTORE_LZ4_COMPRESS -d PSTORE_LZ4HC_COMPRESS -d PSTORE_842_COMPRESS \
+            -e PSTORE -e PSTORE_CONSOLE -e PSTORE_PMSG -e PSTORE_RAM -d PSTORE_COMPRESS -d PSTORE_DEFLATE_COMPRESS -d PSTORE_DEFLATE_COMPRESS_DEFAULT -d PSTORE_ZSTD_COMPRESS -d PSTORE_LZ4_COMPRESS -d PSTORE_LZ4HC_COMPRESS -d PSTORE_842_COMPRESS \
             -e LTO_NONE -d LTO -d LTO_CLANG -d THINLTO -d LTO_CLANG_THIN -d LTO_CLANG_FULL -d CFI_CLANG -d CFI_PERMISSIVE \
             -e ARM64_LSE_ATOMICS -e ARM64_VHE -e ARM64_UAO -e ARM64_PAN -e ARM64_CRYPTO \
             -e COMPAT -e ARMV8_DEPRECATED -e SWP_EMULATION -e CP15_BARRIER_EMULATION -e SETEND_EMULATION \
@@ -630,21 +642,22 @@ jobs:
           import os, re
           ktxt = "\n".join(open(os.path.join(r, fn), encoding="utf-8", errors="ignore").read() for r, _, fs in os.walk("drivers/kernelsu", followlinks=True) for fn in fs if fn.startswith("Kconfig"))
           syms = re.findall(r"^\s*(?:menu)?config\s+([A-Z0-9_]+)", ktxt, re.M)
+          print("Simbol Kconfig KernelSU-Next:", syms)
           deps = {t for m in re.finditer(r"^\s*depends on\s+(.+)$", ktxt, re.M) for t in re.findall(r"\b[A-Z][A-Z0-9_]{2,}\b", m.group(1)) if not t.startswith("KSU") and t not in ("EXPERIMENTAL","BROKEN","KPM","SUSFS")}
           pfx = tuple([f"CONFIG_{s}=" for s in syms] + [f"# CONFIG_{s} " for s in syms] + ["CONFIG_KSU","# CONFIG_KSU","CONFIG_KPM","# CONFIG_KPM"])
           lines = [l for l in open("out/.config").read().splitlines() if not l.startswith(pfx)] + ["CONFIG_KSU=y", "# CONFIG_KPM is not set"] + [f"CONFIG_{d}=y" for d in sorted(deps)]
           for s in syms:
               if s in ("KSU","KPM"): continue
               if "MANUAL" in s: lines.append(f"CONFIG_{s}=y")
-              elif any(k in s for k in ("KPROBE","SYSCALL","KPM","SUSFS")): lines.append(f"# CONFIG_{s} is not set")
+              elif any(k in s for k in ("KPROBE","SYSCALL","TRACEPOINT","KPM","SUSFS")): lines.append(f"# CONFIG_{s} is not set")
           open("out/.config", "w").write("\n".join(lines) + "\n")
           EOF
 
           find -L KernelSU-Next drivers/kernelsu -type f \( -name "*.c" -o -name "*.h" \) -exec sed -i --follow-symlinks 's/strncpy_from_user_nofault/strncpy_from_unsafe/g' {} + 2>/dev/null || true
           make O=out ARCH=arm64 olddefconfig
+          grep -E "^CONFIG_KSU" out/.config || true
           grep -q "^CONFIG_KSU=y" out/.config || { echo "Error: CONFIG_KSU tidak aktif!"; exit 1; }
           grep -q "^CONFIG_MQ_IOSCHED_KYBER=y" out/.config && python3 -c 'p="block/elevator.c"; s=open(p).read(); open(p,"w").write(s.replace("\"mq-deadline\"","\"kyber\"",1))'
-          [[ "$(make -s O=out ARCH=arm64 kernelrelease)" != *"-${KERNEL_NAME}" ]] && sed -i "s/^EXTRAVERSION =.*/EXTRAVERSION = -${KERNEL_NAME}/" Makefile
 
           set +e
           make -j$(nproc --all) O=out ARCH=arm64 CC=clang CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip KCFLAGS="-mtune=cortex-a76 -Wno-error" KBUILD_BUILD_USER="${BUILD_USER}" KBUILD_BUILD_HOST="${BUILD_HOST}" > build.log 2>&1
@@ -683,44 +696,33 @@ jobs:
           BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
-          rm -rf AnyKernel3 tmp_ak3
-          git clone --depth=1 --filter=blob:none --sparse -b a https://github.com/OrionVeyra12/kernel_xiaomi_sm6250.git tmp_ak3
-          git -C tmp_ak3 sparse-checkout set AnyKernel3
-          mv tmp_ak3/AnyKernel3 ./AnyKernel3
-          rm -rf tmp_ak3 AnyKernel3/*.zip AnyKernel3/*.img AnyKernel3/dtb AnyKernel3/dtbo
-
           for img in Image.gz-dtb Image.gz Image; do
             [ -f "out/arch/arm64/boot/$img" ] && cp "out/arch/arm64/boot/$img" AnyKernel3/ && break
           done
           ls AnyKernel3/Image* >/dev/null 2>&1 || { echo "Error: Image tidak ditemukan"; exit 1; }
-
           if [ -f out/arch/arm64/boot/dtb.img ]; then
             cp out/arch/arm64/boot/dtb.img AnyKernel3/dtb
           elif ls out/arch/arm64/boot/dts/qcom/*.dtb >/dev/null 2>&1; then
             cat out/arch/arm64/boot/dts/qcom/*.dtb > AnyKernel3/dtb
           fi
           [ -f out/arch/arm64/boot/dtbo.img ] && cp out/arch/arm64/boot/dtbo.img AnyKernel3/dtbo
-
-          ls -lh AnyKernel3/
+          ls -lh AnyKernel3/Image* AnyKernel3/dtb* 2>/dev/null || true
           if [ -f AnyKernel3/anykernel.sh ]; then
-            sed -i "s|^kernel\.string=.*|kernel.string=${KERNEL_NAME} Kernel|" AnyKernel3/anykernel.sh
+            sed -i "s|^kernel\.string=.*|kernel.string=${KERNEL_NAME} by ${BUILD_USER}|" AnyKernel3/anykernel.sh
             sed -i 's|^BLOCK=.*|BLOCK=auto;|' AnyKernel3/anykernel.sh
             sed -i 's|^IS_SLOT_DEVICE=.*|IS_SLOT_DEVICE=auto;|' AnyKernel3/anykernel.sh
           fi
-
-          ZIP_NAME="${KERNEL_NAME}-miatoll-$(TZ='Asia/Jakarta' date +%Y%m%d-%H%M).zip"
+          ZIP_NAME="${KERNEL_NAME}-miatoll-$(TZ='Asia/Jakarta' date +%d%m%Y)-$(git rev-parse --short=7 HEAD).zip"
           (cd AnyKernel3 && zip -r9 "../$ZIP_NAME" * -x .git README.md *placeholder)
           echo "ZIP_NAME=$ZIP_NAME" >> $GITHUB_ENV
-
-          KVER=$(cat out/include/config/kernel.release 2>/dev/null || echo "4.14")
+          KVER=$(cat out/include/config/kernel.release 2>/dev/null || echo "4.14.344-InterStellar-V1")
           MD5_HASH=$(md5sum "$ZIP_NAME" | awk '{print $1}')
           ZIP_SIZE=$(du -h "$ZIP_NAME" | cut -f1)
-          echo "### Build Selesai: \`$ZIP_NAME\` ($ZIP_SIZE)" >> $GITHUB_STEP_SUMMARY
-
+          echo "### Build Selesai: \`$ZIP_NAME\` ($ZIP_SIZE) | Kernel: \`$KVER\` | MD5: \`$MD5_HASH\`" >> $GITHUB_STEP_SUMMARY
           if [ -n "$BOT_TOKEN" ] && [ -n "$CHAT_ID" ]; then
             curl -fsSL -X POST "https://api.telegram.org/bot${BOT_TOKEN}/sendDocument" \
               -F chat_id="${CHAT_ID}" -F document=@"${ZIP_NAME}" -F parse_mode="HTML" \
-              -F caption="🚀 <b>${KERNEL_NAME} Build Success!</b>%0A📱 Device: miatoll%0A🐧 Kernel: ${KVER}%0A📦 File: <code>${ZIP_NAME}</code> (${ZIP_SIZE})%0A🔑 MD5: <code>${MD5_HASH}</code>"
+              -F caption="🚀 <b>${KERNEL_NAME} Build Succeeded!</b>%0A🐧 <code>${KVER}</code> | 📦 ${ZIP_SIZE}%0A🔐 MD5: <code>${MD5_HASH}</code>" || true
           fi
 
       - name: Upload Kernel Zip
