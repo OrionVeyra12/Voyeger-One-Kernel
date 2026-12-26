@@ -423,7 +423,8 @@ jobs:
                               ff = re.search(r"^[a-zA-Z_][\w\s\*]*\b(?:apply_kernelsu_rules|handle_sepolicy)\s*\(", src, re.M)
                               src = (src[:ff.start()] + nf + src[ff.start():]) if ff else (nf + src)
                               src = strip_ifs(src, r"\b(?:backup_sepolicy|old_pol|pol|ksu_set_original_types|ksu_advance_original_types)\b")
-                              src = re.sub(r"\bdb\s*=\s*&(?:old_pol|pol)->policydb\s*;", "db = &selinux_state.ss->policydb;", src)
+                              src = re.sub(r"(\bstruct\s+policydb\s*\*\s*db\s*=\s*)&(?:old_pol|pol|selinux_state\.policy)->policydb\s*;", r"\1&selinux_state.ss->policydb;", src)
+                              src = re.sub(r"\bdb\s*=\s*&(?:old_pol|pol|selinux_state\.policy)->policydb\s*;", "db = &selinux_state.ss->policydb;", src)
                               src = re.sub(r"^[ \t]*[^;{}#]*\b(?:struct\s+selinux_policy|backup_sepolicy|old_pol|ksu_dup_sepolicy|ksu_destroy_sepolicy|ksu_set_original_types|ksu_advance_original_types)\b[^;{}#]*;\s*\n?", "", src, flags=re.M)
                               src = re.sub(r"^[ \t]*[^;{}#]*\bpol\b\s*(?:=|->)[^;{}#]*;\s*\n?", "", src, flags=re.M)
                               src = re.sub(r"^[ \t]*[^\n;]*->latest_granting\b[^;]*;\s*\n?", "", src, flags=re.M)
@@ -446,7 +447,9 @@ jobs:
 
                       incs, defs = [], []
                       if any(k in src for k in ("_ratelimited","DEFINE_RATELIMIT_STATE","__ratelimit")) and "linux/ratelimit.h" not in src: incs.append("#include <linux/ratelimit.h>")
-                      if any(k in src for k in ("strncpy_from_user","strnlen_user","copy_from_user","copy_to_user","get_user","put_user","access_ok","copy_to_kernel_nofault","copy_from_kernel_nofault","copy_to_user_nofault","copy_from_user_nofault")) and "linux/uaccess.h" not in src: incs.append("#include <linux/uaccess.h>")
+                      if any(k in src for k in ("strncpy_from_user","strncpy_from_user_nofault","strnlen_user","copy_from_user","copy_to_user","get_user","put_user","access_ok","copy_to_kernel_nofault","copy_from_kernel_nofault","copy_to_user_nofault","copy_from_user_nofault")) and "linux/uaccess.h" not in src: incs.append("#include <linux/uaccess.h>")
+                      if "strncpy_from_user_nofault" in src and "_KSU_STRNCPY_USER_NOFAULT_DEFINED" not in src:
+                          defs.append("#ifndef _KSU_STRNCPY_USER_NOFAULT_DEFINED\n#define _KSU_STRNCPY_USER_NOFAULT_DEFINED\n#include <linux/uaccess.h>\nstatic inline long ksu_strncpy_from_user_nofault(char *dst,const void __user *unsafe_addr,long count){if(!unsafe_addr||count<=0)return -EFAULT;if(!access_ok(VERIFY_READ,unsafe_addr,1))return -EFAULT;return strncpy_from_user(dst,(const char __user *)unsafe_addr,count);}\n#define strncpy_from_user_nofault ksu_strncpy_from_user_nofault\n#endif")
                       if any(k in src for k in ("put_task_struct","get_task_struct","init_task","tasklist_lock")) and "linux/sched/task.h" not in src: incs.append("#include <linux/sched/task.h>")
                       if any(k in src for k in ("task_pgrp","task_session","for_each_process","do_each_thread","send_sig","force_sig","signal_pending","fatal_signal_pending")) and "linux/sched/signal.h" not in src: incs.append("#include <linux/sched/signal.h>")
                       if any(k in src for k in ("get_task_mm","mmput","mmgrab","mmdrop")) and "linux/sched/mm.h" not in src: incs.append("#include <linux/sched/mm.h>")
@@ -658,7 +661,6 @@ jobs:
           open("out/.config", "w").write("\n".join(lines) + "\n")
           EOF
 
-          find -L KernelSU-Next drivers/kernelsu -type f \( -name "*.c" -o -name "*.h" \) -exec sed -i --follow-symlinks 's/strncpy_from_user_nofault/strncpy_from_unsafe/g' {} + 2>/dev/null || true
           make O=out ARCH=arm64 olddefconfig
           grep -E "^CONFIG_KSU" out/.config || true
           grep -q "^CONFIG_KSU=y" out/.config || { echo "Error: CONFIG_KSU tidak aktif!"; exit 1; }
