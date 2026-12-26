@@ -296,7 +296,6 @@ jobs:
             -d CONFIG_LTO_NONE \
             -d CONFIG_LTO_GCC \
             -d CONFIG_CFI_CLANG \
-            -e CONFIG_SCHED_WALT \
             -e CONFIG_CPU_FREQ_GOV_SCHEDUTIL \
             -e CONFIG_QCOM_KGSL \
             -e CONFIG_ADRENO_IDLER \
