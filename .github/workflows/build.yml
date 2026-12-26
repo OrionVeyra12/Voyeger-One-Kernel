@@ -69,6 +69,34 @@ jobs:
           python3 - << 'EOF'
           from pathlib import Path
 
+          # 0. Fix header __poll_t, EPOLLIN, EPOLLRDNORM di KernelSU-Next untuk Linux 4.14
+          types_blob = ""
+          for tf in ["include/uapi/linux/types.h", "include/linux/types.h"]:
+              if Path(tf).exists():
+                  types_blob += Path(tf).read_text()
+          has_poll_t = "__poll_t" in types_blob
+
+          poll_header = (
+              "#include <linux/poll.h>\n"
+              "#include <uapi/linux/eventpoll.h>\n"
+          )
+          if not has_poll_t:
+              poll_header += "typedef unsigned int __poll_t;\n"
+          poll_header += (
+              "#ifndef EPOLLIN\n"
+              "#define EPOLLIN 0x00000001\n"
+              "#endif\n"
+              "#ifndef EPOLLRDNORM\n"
+              "#define EPOLLRDNORM 0x00000040\n"
+              "#endif\n\n"
+          )
+
+          for cfile in Path("drivers/kernelsu").rglob("*.c"):
+              txt = cfile.read_text()
+              if ("__poll_t" in txt or "EPOLLIN" in txt) and "eventpoll.h" not in txt:
+                  cfile.write_text(poll_header + txt)
+                  print(f"[PATCHED] Header poll/epoll ditambahkan ke {cfile}")
+
           def patch_file(path_str, marker, replacements):
               p = Path(path_str)
               if not p.exists():
@@ -194,46 +222,31 @@ jobs:
           import re
           from pathlib import Path
 
-          # 1. Patch kgsl_pwrctrl.c: bus_split=false & idle_timer=100 (multi-line CAF 4.14)
+          # 1. Patch kgsl_pwrctrl_init di drivers/gpu/msm/kgsl_pwrctrl.c
           pwrctrl = Path("drivers/gpu/msm/kgsl_pwrctrl.c")
           if pwrctrl.exists():
               txt = pwrctrl.read_text()
               orig = txt
-
-              txt = re.sub(
-                  r'(pwr->bus_control\s*=\s*[^;]+;)',
-                  r'\1\n\tpwr->bus_control = false;',
-                  txt,
-                  count=1,
-                  flags=re.DOTALL
-              )
-
-              txt = re.sub(
-                  r'(of_property_read_u32\s*\([^;]*?"qcom,idle-timeout"[^;]*?\)\s*\)\s*[^;]+;)',
-                  r'\1\n\tpwr->interval_timeout = 100;',
-                  txt,
-                  count=1,
-                  flags=re.DOTALL
-              )
-
-              if txt != orig:
-                  pwrctrl.write_text(txt)
-                  print("[PATCHED] KGSL bus_split=false & idle_timer=100 diterapkan")
+              m = re.search(r'int\s+kgsl_pwrctrl_init\s*\([^)]*\)\s*\{', txt)
+              if m:
+                  ret_pos = txt.find("return 0;", m.end())
+                  if ret_pos != -1:
+                      inject = (
+                          "\tpwr->bus_control = false;\n"
+                          "\tpwr->interval_timeout = msecs_to_jiffies(100);\n\n\t"
+                      )
+                      txt = txt[:ret_pos] + inject + txt[ret_pos:]
+                      pwrctrl.write_text(txt)
+                      print("[PATCHED] KGSL bus_control=false & interval_timeout=100ms diterapkan di kgsl_pwrctrl_init")
+                  else:
+                      print("[SKIP] return 0 tidak ditemukan di kgsl_pwrctrl_init")
               else:
-                  print("[SKIP] Anchor DT tidak cocok, baris terkait di kgsl_pwrctrl.c:")
-                  for line in txt.splitlines():
-                      if "bus_control" in line or "idle-timeout" in line or "interval_timeout" in line:
-                          print("  ", line.strip())
-          else:
-              print("[SKIP] drivers/gpu/msm/kgsl_pwrctrl.c tidak ditemukan")
+                  print("[SKIP] kgsl_pwrctrl_init tidak ditemukan di kgsl_pwrctrl.c")
 
-          # 2. Patch adreno_a6xx.c & adreno.c: popp=false secara default
+          # 2. Matikan POPP jika node/fitur tersedia di driver adreno
           popp_patched = False
-          for target in ["drivers/gpu/msm/adreno_a6xx.c", "drivers/gpu/msm/adreno.c"]:
-              p = Path(target)
-              if not p.exists():
-                  continue
-              txt = p.read_text()
+          for cfile in Path("drivers/gpu/msm").glob("*.c"):
+              txt = cfile.read_text()
               orig = txt
               txt = txt.replace("ADRENO_FEATURE(ADRENO_POPP)", "0")
               txt = re.sub(
@@ -242,12 +255,11 @@ jobs:
                   txt
               )
               if txt != orig:
-                  p.write_text(txt)
-                  print(f"[PATCHED] Adreno POPP dimatikan di {target}")
+                  cfile.write_text(txt)
+                  print(f"[PATCHED] Adreno POPP dimatikan di {cfile}")
                   popp_patched = True
-
           if not popp_patched:
-              print("[SKIP] ADRENO_POPP tidak ditemukan di adreno_a6xx.c / adreno.c")
+              print("[INFO] Driver Adreno ini tidak mengaktifkan ADRENO_POPP secara default")
           EOF
 
       - name: Configure & Compile Kernel (With Perf & Adreno Tweaks)
@@ -349,19 +361,21 @@ jobs:
           retention-days: 5
 
       - name: Send Error Logs to Telegram on Failure
-        if: failure() && env.TELEGRAM_BOT_TOKEN != '' && env.CHAT_ID != ''
+        if: failure()
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
         run: |
-          for f in logs/error.txt logs/error1.txt logs/error2.txt logs/warning.txt; do
-            if [ -s "$f" ]; then
-              curl -s -F document=@"$f" \
-                "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendDocument" \
-                -F chat_id="${CHAT_ID}" \
-                -F caption="❌ ${KERNEL_NAME} Run #${{ github.run_number }} - $(basename "$f")" > /dev/null
-            fi
-          done
+          if [ -n "$TELEGRAM_BOT_TOKEN" ] && [ -n "$CHAT_ID" ]; then
+            for f in logs/error.txt logs/error1.txt logs/error2.txt logs/warning.txt; do
+              if [ -s "$f" ]; then
+                curl -s -F document=@"$f" \
+                  "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendDocument" \
+                  -F chat_id="${CHAT_ID}" \
+                  -F caption="❌ ${KERNEL_NAME} Run #${{ github.run_number }} - $(basename "$f")" > /dev/null
+              fi
+            done
+          fi
 
       - name: Pack AnyKernel3 & Upload Kernel Zip
         id: pack
@@ -416,13 +430,14 @@ jobs:
           retention-days: 7
 
       - name: Send Kernel Zip to Telegram
-        if: env.TELEGRAM_BOT_TOKEN != '' && env.CHAT_ID != ''
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
         run: |
-          curl -F document=@"${ZIP_NAME}" \
-            "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendDocument" \
-            -F chat_id="${CHAT_ID}" \
-            -F "caption=✅ *${KERNEL_NAME}* (${DEVICE}) berhasil di-compile!%0ACompiler: SDClang 14.1.5 + ThinLTO%0ATweaks: Adreno KGSL | WALT | Kyber | TCP BBR%0ARoot: KernelSU-Next (Legacy Manual Hook)" \
-            -F parse_mode="Markdown"
+          if [ -n "$TELEGRAM_BOT_TOKEN" ] && [ -n "$CHAT_ID" ]; then
+            curl -F document=@"${ZIP_NAME}" \
+              "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendDocument" \
+              -F chat_id="${CHAT_ID}" \
+              -F "caption=✅ *${KERNEL_NAME}* (${DEVICE}) berhasil di-compile!%0ACompiler: SDClang 14.1.5 + ThinLTO%0ATweaks: Adreno KGSL | WALT | Kyber | TCP BBR%0ARoot: KernelSU-Next (Legacy Manual Hook)" \
+              -F parse_mode="Markdown"
+          fi
