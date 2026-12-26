@@ -43,9 +43,9 @@ jobs:
             curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" | bash -s v3.4.0-legacy
           fi
 
-      - name: Setup Toolchain (${{ inputs.toolchain || 'sdclang' }})
+      - name: Setup Toolchain (${{ inputs.toolchain }})
         run: |
-          TOOLCHAIN="${{ inputs.toolchain || 'sdclang' }}"
+          TOOLCHAIN="${{ inputs.toolchain }}"
           if [ "$TOOLCHAIN" = "cpullvm" ]; then
             mkdir -p "$HOME/cpullvm"
             URL=$(curl -s https://api.github.com/repos/qualcomm/cpullvm-toolchain/releases/latest \
@@ -57,7 +57,6 @@ jobs:
             "$HOME/cpullvm/bin/clang" --version
           else
             mkdir -p "$HOME/sdclang"
-            # Ganti URL di bawah jika di build.yml lamamu memakai mirror SDClang 14.1.5 lain
             git clone --depth=1 https://github.com/ZyCromerZ/SDClang.git -b 14.1.5 "$HOME/sdclang"
             echo "$HOME/sdclang/bin" >> $GITHUB_PATH
             "$HOME/sdclang/bin/clang" --version
@@ -75,8 +74,8 @@ jobs:
         id: compile
         continue-on-error: true
         run: |
-          TOOLCHAIN="${{ inputs.toolchain || 'sdclang' }}"
-          LINKER_BIN="ld.${{ inputs.linker || 'lld' }}"
+          TOOLCHAIN="${{ inputs.toolchain }}"
+          LINKER_BIN="ld.${{ inputs.linker }}"
           EXTRA_FLAGS=""
           if [ "$TOOLCHAIN" = "cpullvm" ]; then
             EXTRA_FLAGS='KCFLAGS="-Wno-error"'
@@ -105,13 +104,13 @@ jobs:
         run: |
           mkdir -p logs
           touch build.log
-          grep -E "error:|can't open file|undefined reference|ld\.(lld|eld): error" build.log > logs/error.log || true
-          sed -n '1,100p' logs/error.log > logs/error1.log || true
-          sed -n '101,250p' logs/error.log > logs/error2.log || true
-          grep -E "warning:" build.log > logs/warning.log || true
+          grep -E "error:|can't open file|undefined reference|ld\.(lld|eld): error" build.log > logs/error.log; true
+          sed -n '1,100p' logs/error.log > logs/error1.log; true
+          sed -n '101,250p' logs/error.log > logs/error2.log; true
+          grep -E "warning:" build.log > logs/warning.log; true
 
           {
-            echo "### Ringkasan Build (${{ inputs.toolchain \vert{}\vert{} 'sdclang' }} / ld.${{ inputs.linker || 'lld' }})"
+            echo "### Ringkasan Build (${{ inputs.toolchain }} / ld.${{ inputs.linker }})"
             echo "- **Total Error:** $(wc -l < logs/error.log)"
             echo "- **Total Warning:** $(wc -l < logs/warning.log)"
             echo ""
@@ -131,14 +130,14 @@ jobs:
           cp out/arch/arm64/boot/Image.gz-dtb AnyKernel3/
           rm -f AnyKernel3/dtbo.img
           cd AnyKernel3
-          ZIP_NAME="Voyeger-One-${{ inputs.toolchain || 'sdclang' }}-$(date +%Y%m%d-%H%M).zip"
+          ZIP_NAME="Voyeger-One-${{ inputs.toolchain }}-$(date +%Y%m%d-%H%M).zip"
           zip -r9 "../$ZIP_NAME" * -x .git README.md *placeholder
 
       - name: Upload Build Artifacts & Logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: Voyeger-One-${{ inputs.toolchain || 'sdclang' }}-artifacts
+          name: Voyeger-One-${{ inputs.toolchain }}-artifacts
           path: |
             logs/
             *.zip
