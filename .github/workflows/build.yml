@@ -331,7 +331,7 @@ jobs:
             KCFLAGS="-march=armv8-a+crypto+crc -mtune=cortex-a76" \
             Image.gz dtbs 2>&1 | tee build.log
 
-      - name: Separate Error, Error1, Error2 & Warning Logs
+      - name: Separate Error, Error1, Error2 & Warning Logs (Outer Summary)
         if: always()
         run: |
           mkdir -p logs
@@ -341,13 +341,37 @@ jobs:
             grep -E "\*\*\* .* Error 2" build.log > logs/error2.txt || true
             grep -iE "warning:" build.log > logs/warning.txt || true
 
-            echo "=== RINGKASAN LOG ==="
-            wc -l logs/error.txt logs/error1.txt logs/error2.txt logs/warning.txt
-
+            # Tampilkan error langsung di kotak Annotations luar (halaman Summary)
             if [ -s "logs/error.txt" ]; then
-              echo "=== ISI error.txt ==="
-              cat logs/error.txt
+              while IFS= read -r line; do
+                echo "::error title=Compile / Linker Error::${line}"
+              done < <(head -n 20 logs/error.txt)
             fi
+
+            # Tulis laporan lengkap langsung ke halaman Summary luar tanpa perlu download zip
+            {
+              echo "## Ringkasan Log Compile (${KERNEL_NAME})"
+              echo "| File Log | Jumlah Baris |"
+              echo "| :--- | :---: |"
+              echo "| \`error.txt\` | $(wc -l < logs/error.txt) |"
+              echo "| \`error1.txt\` | $(wc -l < logs/error1.txt) |"
+              echo "| \`error2.txt\` | $(wc -l < logs/error2.txt) |"
+              echo "| \`warning.txt\` | $(wc -l < logs/warning.txt) |"
+              echo ""
+
+              for f in logs/error.txt logs/error1.txt logs/error2.txt logs/warning.txt; do
+                fname=$(basename "$f")
+                echo "### ${fname}"
+                if [ -s "$f" ]; then
+                  echo '```text'
+                  head -n 80 "$f"
+                  echo '```'
+                else
+                  echo "_Kosong (0 baris)_"
+                fi
+                echo ""
+              done
+            } >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Upload Separated Logs (error, error1, error2, warning)
