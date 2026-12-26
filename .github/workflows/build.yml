@@ -222,22 +222,22 @@ jobs:
           import re
           from pathlib import Path
 
-          # 1. Patch kgsl_pwrctrl_init di drivers/gpu/msm/kgsl_pwrctrl.c
+          # 1. Patch kgsl_pwrctrl_init menggunakan parameter struct kgsl_device *<dev_var>
           pwrctrl = Path("drivers/gpu/msm/kgsl_pwrctrl.c")
           if pwrctrl.exists():
               txt = pwrctrl.read_text()
-              orig = txt
-              m = re.search(r'int\s+kgsl_pwrctrl_init\s*\([^)]*\)\s*\{', txt)
+              m = re.search(r'int\s+kgsl_pwrctrl_init\s*\(\s*struct\s+kgsl_device\s*\*\s*(\w+)\s*\)\s*\{', txt)
               if m:
+                  dev_var = m.group(1)
                   ret_pos = txt.find("return 0;", m.end())
                   if ret_pos != -1:
                       inject = (
-                          "\tpwr->bus_control = false;\n"
-                          "\tpwr->interval_timeout = msecs_to_jiffies(100);\n\n\t"
+                          f"\t{dev_var}->pwrctrl.bus_control = false;\n"
+                          f"\t{dev_var}->pwrctrl.interval_timeout = msecs_to_jiffies(100);\n\n\t"
                       )
                       txt = txt[:ret_pos] + inject + txt[ret_pos:]
                       pwrctrl.write_text(txt)
-                      print("[PATCHED] KGSL bus_control=false & interval_timeout=100ms diterapkan di kgsl_pwrctrl_init")
+                      print(f"[PATCHED] {dev_var}->pwrctrl.bus_control=false & interval_timeout=100ms diterapkan di kgsl_pwrctrl_init")
                   else:
                       print("[SKIP] return 0 tidak ditemukan di kgsl_pwrctrl_init")
               else:
@@ -337,7 +337,6 @@ jobs:
         run: |
           mkdir -p logs
           if [ -f "build.log" ]; then
-            cp -f build.log logs/build.log
             grep -iE "error:|fatal error:|undefined reference|ld\.lld: error:" build.log > logs/error.txt || true
             grep -E "\*\*\* .* Error 1" build.log > logs/error1.txt || true
             grep -E "\*\*\* .* Error 2" build.log > logs/error2.txt || true
@@ -359,23 +358,6 @@ jobs:
           name: build-logs-${{ github.run_number }}
           path: logs/
           retention-days: 5
-
-      - name: Send Error Logs to Telegram on Failure
-        if: failure()
-        env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          CHAT_ID: ${{ secrets.CHAT_ID }}
-        run: |
-          if [ -n "$TELEGRAM_BOT_TOKEN" ] && [ -n "$CHAT_ID" ]; then
-            for f in logs/error.txt logs/error1.txt logs/error2.txt logs/warning.txt; do
-              if [ -s "$f" ]; then
-                curl -s -F document=@"$f" \
-                  "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendDocument" \
-                  -F chat_id="${CHAT_ID}" \
-                  -F caption="❌ ${KERNEL_NAME} Run #${{ github.run_number }} - $(basename "$f")" > /dev/null
-              fi
-            done
-          fi
 
       - name: Pack AnyKernel3 & Upload Kernel Zip
         id: pack
@@ -428,16 +410,3 @@ jobs:
           name: ${{ env.ZIP_NAME }}
           path: ${{ env.ZIP_NAME }}
           retention-days: 7
-
-      - name: Send Kernel Zip to Telegram
-        env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          CHAT_ID: ${{ secrets.CHAT_ID }}
-        run: |
-          if [ -n "$TELEGRAM_BOT_TOKEN" ] && [ -n "$CHAT_ID" ]; then
-            curl -F document=@"${ZIP_NAME}" \
-              "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendDocument" \
-              -F chat_id="${CHAT_ID}" \
-              -F "caption=✅ *${KERNEL_NAME}* (${DEVICE}) berhasil di-compile!%0ACompiler: SDClang 14.1.5 + ThinLTO%0ATweaks: Adreno KGSL | WALT | Kyber | TCP BBR%0ARoot: KernelSU-Next (Legacy Manual Hook)" \
-              -F parse_mode="Markdown"
-          fi
