@@ -285,6 +285,7 @@ jobs:
           has_rcu_pol = os.path.exists("security/selinux/include/security.h") and bool(re.search(r"\bpolicy\s*;", rd("security/selinux/include/security.h")))
           has_boottime = os.path.exists("include/linux/timekeeping.h") and "ktime_get_boottime_ns" in rd("include/linux/timekeeping.h")
           has_boottime_ts64 = os.path.exists("include/linux/timekeeping.h") and "ktime_get_boottime_ts64" in rd("include/linux/timekeeping.h")
+          has_kvcalloc = any(os.path.exists(p) and "kvcalloc" in rd(p) for p in ("include/linux/mm.h", "include/linux/slab.h"))
           has_poll_t = os.path.exists("include/uapi/linux/types.h") and "__poll_t" in rd("include/uapi/linux/types.h")
           has_sysfs_emit = os.path.exists("include/linux/sysfs.h") and "sysfs_emit" in rd("include/linux/sysfs.h")
           has_lsm_hlist = os.path.exists("include/linux/lsm_hooks.h") and "struct hlist_head" in rd("include/linux/lsm_hooks.h")
@@ -442,6 +443,8 @@ jobs:
                       if any(k in src for k in ("change_pid","PIDTYPE_PGID","PIDTYPE_SID","find_vpid","pid_task")) and "linux/pid.h" not in src: incs.append("#include <linux/pid.h>")
                       if "mmap_read_lock" in src and "#ifndef mmap_read_lock" not in src: defs.append("#ifndef mmap_read_lock\n#define mmap_read_lock(mm) down_read(&(mm)->mmap_sem)\n#define mmap_read_unlock(mm) up_read(&(mm)->mmap_sem)\n#define mmap_write_lock(mm) down_write(&(mm)->mmap_sem)\n#define mmap_write_unlock(mm) up_write(&(mm)->mmap_sem)\n#endif")
                       if "kfree_sensitive" in src and "#ifndef kfree_sensitive" not in src: defs.append("#ifndef kfree_sensitive\n#define kfree_sensitive(p) kzfree(p)\n#endif")
+                      if not has_kvcalloc and "kvcalloc" in src and "#ifndef kvcalloc" not in src:
+                          defs.append("#ifndef kvcalloc\n#include <linux/slab.h>\n#include <linux/mm.h>\n#define kvcalloc(n, s, f) kvmalloc_array((n), (s), (f) | __GFP_ZERO)\n#endif")
                       if not has_boottime and "ktime_get_boottime_ns" in src and "#ifndef ktime_get_boottime_ns" not in src: defs.append("#ifndef ktime_get_boottime_ns\n#define ktime_get_boottime_ns() ktime_get_boot_ns()\n#endif")
                       if not has_boottime_ts64 and any(k in src for k in ("ktime_get_boottime_ts64","ktime_get_coarse_boottime_ts64","ktime_get_coarse_real_ts64")) and "_KSU_BOOTTIME_TS64_DEFINED" not in src:
                           defs.append("#ifndef _KSU_BOOTTIME_TS64_DEFINED\n#define _KSU_BOOTTIME_TS64_DEFINED\n#include <linux/time.h>\n#include <linux/ktime.h>\n#include <linux/timekeeping.h>\n#ifndef ktime_get_boottime_ts64\n#define ktime_get_boottime_ts64(ts) get_monotonic_boottime64(ts)\n#endif\n#ifndef ktime_get_coarse_boottime_ts64\n#define ktime_get_coarse_boottime_ts64(ts) get_monotonic_boottime64(ts)\n#endif\n#ifndef ktime_get_coarse_real_ts64\n#define ktime_get_coarse_real_ts64(ts) getnstimeofday64(ts)\n#endif\n#endif")
