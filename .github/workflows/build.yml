@@ -318,9 +318,7 @@ jobs:
                       seen.add(fp)
                       src = orig = rd(fp)
 
-                      # Guard NULL sys_call_table agar tidak panic saat /init berjalan
                       if fn.endswith(".c") and "registered syscall hook for nr=" in src:
-                          m_sc = re.search(r"^[ \t]*(?:static\s+)?(void|int)\s+[a-zA-Z_]\w*\s*\([^;{}]*\)\s*\{", src, re.M)
                           for m_fn in re.finditer(r"^[ \t]*(?:static\s+)?(void|int)\s+[a-zA-Z_]\w*\s*\([^;{}]*\)\s*\{", src, re.M):
                               bs = m_fn.end() - 1
                               be = find_brace(src, bs)
@@ -495,7 +493,6 @@ jobs:
                       if src != orig: wr(fp, src)
                       ksu_src += src + "\n"
 
-          # Manual Hooks untuk KernelSU-Next
           if os.path.exists("fs/exec.c") and "ksu_handle_execveat" not in rd("fs/exec.c"):
               t = rd("fs/exec.c")
               has_ex = bool(re.search(r"\bint\s+ksu_handle_execveat\s*\(", ksu_src))
@@ -552,7 +549,6 @@ jobs:
                   call = "\n#ifdef CONFIG_KSU\n\tksu_handle_devpts(dentry->d_inode);\n#endif\n"
                   wr("fs/devpts/inode.c", dt[:dm.start()] + decl + dt[dm.start():dm.end()] + call + dt[dm.end():])
 
-          # Backport path_umount & path_mount
           if os.path.exists("fs/namespace.c"):
               ns = rd("fs/namespace.c")
               if "int path_umount(" not in ns:
@@ -590,14 +586,11 @@ jobs:
               with open(p, "w", encoding="utf-8") as f: f.write(s)
 
           tweaks = [
-              # WALT
               ("kernel/sched/walt.c", r"(sysctl_sched_walt_rotate_big_tasks\s*=\s*)0(\s*;)", r"\g<1>1\2"),
               ("kernel/sched/cpufreq_walt.c", r"(\bpl\s*=\s*)(?:0|false)(\s*;)", r"\g<1>true\2"),
               ("kernel/sched/cpufreq_schedutil.c", r"(\bpl\s*=\s*)(?:0|false)(\s*;)", r"\g<1>true\2"),
-              # Adreno
               ("drivers/gpu/msm/kgsl_pwrctrl.c", r"(pwr->(?:bus_split|popp)\s*=\s*)true(\s*;)", r"\g<1>false\2"),
               ("drivers/gpu/msm/kgsl_pwrctrl.c", r"(pwr->idle_timer\s*=\s*)\d+(\s*;)", r"\g<1>100\2"),
-              # RAM / ZRAM
               ("mm/vmscan.c", r"(int\s+vm_swappiness\s*=\s*)\d+(\s*;)", r"\g<1>40\2"),
               ("mm/dcache.c", r"(int\s+sysctl_vfs_cache_pressure[^=]*=\s*)\d+(\s*;)", r"\g<1>75\2"),
               ("mm/page-writeback.c", r"(int\s+vm_dirty_background_ratio\s*=\s*)\d+(\s*;)", r"\g<1>15\2"),
@@ -610,9 +603,21 @@ jobs:
               if os.path.exists(fp): wr(fp, re.sub(rx, rp, rd(fp)))
           EOF
 
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: ccache-miatoll-${{ github.sha }}
+          restore-keys: |
+            ccache-miatoll-
+
       - name: Configure & Build Kernel
         run: |
           export ARCH=arm64 SUBARCH=arm64
+          export CCACHE_DIR="$HOME/.ccache"
+          ccache -M 2G
+          ccache -z
+
           sed -i 's/^EXTRAVERSION =.*/EXTRAVERSION =/' Makefile
           rm -f localversion*
           python3 -c 'import os; p="scripts/setlocalversion"; s=open(p).read() if os.path.exists(p) else ""; os.path.exists(p) and open(p,"w").write(s.replace("${scm:++}",""))'
@@ -660,9 +665,10 @@ jobs:
           grep -q "^CONFIG_MQ_IOSCHED_KYBER=y" out/.config && python3 -c 'p="block/elevator.c"; s=open(p).read(); open(p,"w").write(s.replace("\"mq-deadline\"","\"kyber\"",1))'
 
           set +e
-          make -j$(nproc --all) O=out ARCH=arm64 CC=clang CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip KCFLAGS="-mtune=cortex-a76 -Wno-error" KBUILD_BUILD_USER="${BUILD_USER}" KBUILD_BUILD_HOST="${BUILD_HOST}" > build.log 2>&1
+          make -j$(nproc --all) O=out ARCH=arm64 CC="ccache clang" CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip KCFLAGS="-mtune=cortex-a76 -Wno-error" KBUILD_BUILD_USER="${BUILD_USER}" KBUILD_BUILD_HOST="${BUILD_HOST}" > build.log 2>&1
           RC=$?
           set -e
+          ccache -s
 
           python3 - << 'EOF'
           import re
@@ -696,10 +702,18 @@ jobs:
           BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
+          rm -rf AnyKernel3 ak3_tmp
+          git clone --depth=1 -b a https://github.com/OrionVeyra12/kernel_xiaomi_sm6250.git ak3_tmp
+          [ -d ak3_tmp/AnyKernel3 ] || { echo "Error: Folder AnyKernel3 tidak ditemukan di branch a"; exit 1; }
+          cp -r ak3_tmp/AnyKernel3 ./AnyKernel3
+          rm -rf ak3_tmp
+
           for img in Image.gz-dtb Image.gz Image; do
             [ -f "out/arch/arm64/boot/$img" ] && cp "out/arch/arm64/boot/$img" AnyKernel3/ && break
           done
           ls AnyKernel3/Image* >/dev/null 2>&1 || { echo "Error: Image tidak ditemukan"; exit 1; }
+
+          rm -f AnyKernel3/*.img
           if [ -f out/arch/arm64/boot/dtb.img ]; then
             cp out/arch/arm64/boot/dtb.img AnyKernel3/dtb
           elif ls out/arch/arm64/boot/dts/qcom/*.dtb >/dev/null 2>&1; then
@@ -707,11 +721,13 @@ jobs:
           fi
           [ -f out/arch/arm64/boot/dtbo.img ] && cp out/arch/arm64/boot/dtbo.img AnyKernel3/dtbo
           ls -lh AnyKernel3/Image* AnyKernel3/dtb* 2>/dev/null || true
+
           if [ -f AnyKernel3/anykernel.sh ]; then
             sed -i "s|^kernel\.string=.*|kernel.string=${KERNEL_NAME} by ${BUILD_USER}|" AnyKernel3/anykernel.sh
             sed -i 's|^BLOCK=.*|BLOCK=auto;|' AnyKernel3/anykernel.sh
             sed -i 's|^IS_SLOT_DEVICE=.*|IS_SLOT_DEVICE=auto;|' AnyKernel3/anykernel.sh
           fi
+
           ZIP_NAME="${KERNEL_NAME}-miatoll-$(TZ='Asia/Jakarta' date +%d%m%Y)-$(git rev-parse --short=7 HEAD).zip"
           (cd AnyKernel3 && zip -r9 "../$ZIP_NAME" * -x .git README.md *placeholder)
           echo "ZIP_NAME=$ZIP_NAME" >> $GITHUB_ENV
