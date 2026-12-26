@@ -257,25 +257,38 @@ jobs:
           patched = False
           for cfile in Path("drivers/gpu/msm").glob("*.c"):
               txt = cfile.read_text()
+              if '"qcom,bus-control"' not in txt and '"qcom,idle-timeout"' not in txt:
+                  continue
+
               orig = txt
+              pos = txt.find('"qcom,bus-control"')
+              if pos == -1:
+                  pos = txt.find('"qcom,idle-timeout"')
+
+              dev_matches = re.findall(r'struct\s+kgsl_device\s*\*\s*(\w+)', txt[:pos])
+              if dev_matches:
+                  pwr_prefix = f"{dev_matches[-1]}->pwrctrl"
+              else:
+                  pwr_matches = re.findall(r'(\w+->pwrctrl)\.', txt[max(0, pos - 500):pos + 500])
+                  pwr_prefix = pwr_matches[0] if pwr_matches else "device->pwrctrl"
 
               txt = re.sub(
                   r'(of_property_read_bool\s*\([^;]*?"qcom,bus-control"[^;]*?\)\s*;)',
-                  r'\1\n\tpwr->bus_control = false;',
+                  rf'\1\n\t{pwr_prefix}.bus_control = false;',
                   txt,
                   flags=re.DOTALL
               )
 
               txt = re.sub(
                   r'(if\s*\(\s*of_property_read_u32\s*\([^;]*?"qcom,idle-timeout"[^;]*?\)\s*\)\s*[^;]+;(?:\s*else\s*[^;]+;)?)',
-                  r'\1\n\tpwr->interval_timeout = msecs_to_jiffies(100);',
+                  rf'\1\n\t{pwr_prefix}.interval_timeout = msecs_to_jiffies(100);',
                   txt,
                   flags=re.DOTALL
               )
 
               if txt != orig:
                   cfile.write_text(txt)
-                  print(f"[PATCHED] KGSL post-DT bus_control=false & interval_timeout=100ms di {cfile}")
+                  print(f"[PATCHED] KGSL post-DT ({pwr_prefix}) bus_control=false & interval_timeout=100ms di {cfile}")
                   patched = True
 
           if not patched:
@@ -317,7 +330,6 @@ jobs:
             CROSS_COMPILE_ARM32=arm-linux-gnueabi-
           )
 
-          # Wajib pakai MAKE_ARGS saat defconfig agar CC_IS_CLANG=y dan LD_IS_LLD=y terdeteksi
           make "${MAKE_ARGS[@]}" "$DEFCONFIG"
 
           apply_kconfig() {
@@ -357,7 +369,6 @@ jobs:
           apply_kconfig
           make "${MAKE_ARGS[@]}" olddefconfig
 
-          # Jika olddefconfig masih menurunkan LTO_CLANG karena dependensi negatif (mis. MODVERSIONS/FTRACE), matikan blocker-nya otomatis
           python3 - << 'EOF'
           import re
           from pathlib import Path
