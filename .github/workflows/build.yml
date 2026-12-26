@@ -69,9 +69,18 @@ jobs:
           python3 - << 'EOF'
           from pathlib import Path
 
-          # 0. Fix header __poll_t, EPOLLIN, EPOLLRDNORM di KernelSU-Next untuk Linux 4.14
+          # 0A. Redam warning typedef redefinition __poll_t di drivers/kernelsu/Makefile
+          ksu_mk = Path("drivers/kernelsu/Makefile")
+          if ksu_mk.exists():
+              mk_txt = ksu_mk.read_text()
+              if "Wno-typedef-redefinition" not in mk_txt:
+                  ksu_mk.write_text(mk_txt + "\nccflags-y += -Wno-typedef-redefinition\n")
+                  print("[PATCHED] -Wno-typedef-redefinition ditambahkan ke drivers/kernelsu/Makefile")
+
+          # 0B. Fix header __poll_t, EPOLLIN, EPOLLRDNORM di KernelSU-Next untuk Linux 4.14
+          # Cek hanya di header tipe kernel utama agar file tanpa event_queue.h (seperti uid_policy.c) tetap mendapat typedef __poll_t
           types_blob = ""
-          for tf in ["include/uapi/linux/types.h", "include/linux/types.h", "drivers/kernelsu/infra/event_queue.h"]:
+          for tf in ["include/uapi/linux/types.h", "include/linux/types.h"]:
               if Path(tf).exists():
                   types_blob += Path(tf).read_text()
           has_poll_t = "__poll_t" in types_blob
@@ -95,7 +104,7 @@ jobs:
               txt = cfile.read_text()
               if ("__poll_t" in txt or "EPOLLIN" in txt) and "eventpoll.h" not in txt:
                   cfile.write_text(poll_header + txt)
-                  print(f"[PATCHED] Header poll/epoll ditambahkan ke {cfile}")
+                  print(f"[PATCHED] Header poll/epoll & __poll_t ditambahkan ke {cfile}")
 
           def patch_file(path_str, marker, replacements):
               p = Path(path_str)
@@ -414,6 +423,10 @@ jobs:
             grep -E "\*\*\* .* Error 1" build.log > logs/error1.txt || true
             grep -E "\*\*\* .* Error 2" build.log > logs/error2.txt || true
             grep -iE "warning:" build.log > logs/warning.txt || true
+
+            if [ ! -s "logs/error.txt" ] && [ -s "logs/error1.txt" ]; then
+              grep -B 30 -m 1 -E "\*\*\* .* Error 1" build.log > logs/error.txt || true
+            fi
 
             if [ -s "logs/error.txt" ]; then
               while IFS= read -r line; do
