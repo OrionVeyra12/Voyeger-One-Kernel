@@ -16,8 +16,8 @@ env:
   DEVICE: miatoll
   ARCH: arm64
   SUBARCH: arm64
-  KBUILD_BUILD_USER: OrionVeyra
-  KBUILD_BUILD_HOST: ArchLinux
+  KBUILD_BUILD_USER: ZyraX
+  KBUILD_BUILD_HOST: Github
 
 jobs:
   build:
@@ -216,53 +216,73 @@ jobs:
           ])
           EOF
 
-      - name: Patch Adreno 618 KGSL Defaults
+      - name: Patch PELT Schedutil & Adreno 618 KGSL Defaults
         run: |
           python3 - << 'EOF'
           import re
           from pathlib import Path
 
-          # 1. Patch kgsl_pwrctrl_init menggunakan parameter struct kgsl_device *<dev_var>
-          pwrctrl = Path("drivers/gpu/msm/kgsl_pwrctrl.c")
-          if pwrctrl.exists():
-              txt = pwrctrl.read_text()
-              m = re.search(r'int\s+kgsl_pwrctrl_init\s*\(\s*struct\s+kgsl_device\s*\*\s*(\w+)\s*\)\s*\{', txt)
-              if m:
-                  dev_var = m.group(1)
-                  ret_pos = txt.find("return 0;", m.end())
-                  if ret_pos != -1:
-                      inject = (
-                          f"\t{dev_var}->pwrctrl.bus_control = false;\n"
-                          f"\t{dev_var}->pwrctrl.interval_timeout = msecs_to_jiffies(100);\n\n\t"
-                      )
-                      txt = txt[:ret_pos] + inject + txt[ret_pos:]
-                      pwrctrl.write_text(txt)
-                      print(f"[PATCHED] {dev_var}->pwrctrl.bus_control=false & interval_timeout=100ms diterapkan di kgsl_pwrctrl_init")
-                  else:
-                      print("[SKIP] return 0 tidak ditemukan di kgsl_pwrctrl_init")
+          # 1. Patch default PELT schedutil tunables di kernel/sched/cpufreq_schedutil.c
+          schedutil = Path("kernel/sched/cpufreq_schedutil.c")
+          if schedutil.exists():
+              txt = schedutil.read_text()
+              anchor = "policy->governor_data = sg_policy;"
+              if anchor in txt:
+                  has_hispeed = "hispeed_load" in txt
+                  lines = [
+                      "\tif (policy->cpu < 6) {",
+                      "\t\ttunables->up_rate_limit_us = 1000;",
+                      "\t\ttunables->down_rate_limit_us = 5000;",
+                  ]
+                  if has_hispeed:
+                      lines.append("\t\ttunables->hispeed_load = 85;")
+                  lines += [
+                      "\t} else {",
+                      "\t\ttunables->up_rate_limit_us = 500;",
+                      "\t\ttunables->down_rate_limit_us = 20000;",
+                  ]
+                  if has_hispeed:
+                      lines.append("\t\ttunables->hispeed_load = 75;")
+                  lines.append("\t}")
+                  inject = "\n".join(lines) + "\n\t" + anchor
+                  txt = txt.replace(anchor, inject, 1)
+                  schedutil.write_text(txt)
+                  print("[PATCHED] Default PELT schedutil (policy0 & policy6) diterapkan di cpufreq_schedutil.c")
               else:
-                  print("[SKIP] kgsl_pwrctrl_init tidak ditemukan di kgsl_pwrctrl.c")
+                  print("[SKIP] Anchor policy->governor_data tidak ditemukan di cpufreq_schedutil.c")
+          else:
+              print("[SKIP] kernel/sched/cpufreq_schedutil.c tidak ditemukan")
 
-          # 2. Matikan POPP jika node/fitur tersedia di driver adreno
-          popp_patched = False
+          # 2. Patch KGSL bus_control=false & interval_timeout=100ms setelah pembacaan DT
+          patched = False
           for cfile in Path("drivers/gpu/msm").glob("*.c"):
               txt = cfile.read_text()
               orig = txt
-              txt = txt.replace("ADRENO_FEATURE(ADRENO_POPP)", "0")
+
               txt = re.sub(
-                  r'(set_bit\(ADRENO_POPP,\s*&adreno_dev->features\);)',
-                  r'// \1 (disabled by InterStellar tweak)',
-                  txt
+                  r'(of_property_read_bool\s*\([^;]*?"qcom,bus-control"[^;]*?\)\s*;)',
+                  r'\1\n\tpwr->bus_control = false;',
+                  txt,
+                  flags=re.DOTALL
               )
+
+              txt = re.sub(
+                  r'(if\s*\(\s*of_property_read_u32\s*\([^;]*?"qcom,idle-timeout"[^;]*?\)\s*\)\s*[^;]+;(?:\s*else\s*[^;]+;)?)',
+                  r'\1\n\tpwr->interval_timeout = msecs_to_jiffies(100);',
+                  txt,
+                  flags=re.DOTALL
+              )
+
               if txt != orig:
                   cfile.write_text(txt)
-                  print(f"[PATCHED] Adreno POPP dimatikan di {cfile}")
-                  popp_patched = True
-          if not popp_patched:
-              print("[INFO] Driver Adreno ini tidak mengaktifkan ADRENO_POPP secara default")
+                  print(f"[PATCHED] KGSL post-DT bus_control=false & interval_timeout=100ms di {cfile}")
+                  patched = True
+
+          if not patched:
+              print("[SKIP] Anchor DT qcom,bus-control / qcom,idle-timeout tidak ditemukan")
           EOF
 
-      - name: Configure & Compile Kernel (With Perf & Adreno Tweaks)
+      - name: Configure & Compile Kernel (ThinLTO + Perf & Adreno Tweaks)
         run: |
           set -eo pipefail
 
@@ -283,51 +303,94 @@ jobs:
           fi
           echo "Using defconfig: $DEFCONFIG"
 
-          make O=out ARCH=arm64 "$DEFCONFIG"
+          MAKE_ARGS=(
+            O=out
+            ARCH=arm64
+            CC="ccache clang"
+            LD=ld.lld
+            AR=llvm-ar
+            NM=llvm-nm
+            OBJCOPY=llvm-objcopy
+            OBJDUMP=llvm-objdump
+            STRIP=llvm-strip
+            CROSS_COMPILE=aarch64-linux-gnu-
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+          )
 
-          ./scripts/config --file out/.config \
-            --set-str CONFIG_LOCALVERSION "-${KERNEL_NAME}" \
-            -e CONFIG_KSU \
-            -e CONFIG_KSU_MANUAL_HOOK \
-            -d CONFIG_KPROBES \
-            -e CONFIG_LTO \
-            -e CONFIG_LTO_CLANG \
-            -e CONFIG_THINLTO \
-            -d CONFIG_LTO_NONE \
-            -d CONFIG_LTO_GCC \
-            -d CONFIG_CFI_CLANG \
-            -e CONFIG_CPU_FREQ_GOV_SCHEDUTIL \
-            -e CONFIG_QCOM_KGSL \
-            -e CONFIG_ADRENO_IDLER \
-            -e CONFIG_DEVFREQ_GOV_MSM_ADRENO_TZ \
-            -e CONFIG_MQ_IOSCHED_KYBER \
-            -e CONFIG_IOSCHED_KYBER \
-            -e CONFIG_DEFAULT_KYBER \
-            --set-str CONFIG_DEFAULT_IOSCHED "kyber" \
-            -e CONFIG_TCP_CONG_ADVANCED \
-            -e CONFIG_TCP_CONG_BBR \
-            -e CONFIG_DEFAULT_BBR \
-            --set-str CONFIG_DEFAULT_TCP_CONG "bbr" \
-            -e CONFIG_NET_SCH_FQ \
-            -e CONFIG_NET_SCH_FQ_CODEL \
-            -e CONFIG_PSTORE \
-            -e CONFIG_PSTORE_RAM \
-            -e CONFIG_PSTORE_CONSOLE \
-            -e CONFIG_BUILD_ARM64_DT_OVERLAY
+          # Wajib pakai MAKE_ARGS saat defconfig agar CC_IS_CLANG=y dan LD_IS_LLD=y terdeteksi
+          make "${MAKE_ARGS[@]}" "$DEFCONFIG"
 
-          make O=out ARCH=arm64 olddefconfig
+          apply_kconfig() {
+            ./scripts/config --file out/.config \
+              --set-str CONFIG_LOCALVERSION "-${KERNEL_NAME}" \
+              -e CONFIG_KSU \
+              -e CONFIG_KSU_MANUAL_HOOK \
+              -d CONFIG_KPROBES \
+              -e CONFIG_LTO \
+              -e CONFIG_LTO_CLANG \
+              -e CONFIG_THINLTO \
+              -e CONFIG_LTO_CLANG_THIN \
+              -d CONFIG_LTO_CLANG_FULL \
+              -d CONFIG_LTO_NONE \
+              -d CONFIG_LTO_GCC \
+              -d CONFIG_CFI_CLANG \
+              -e CONFIG_CPU_FREQ_GOV_SCHEDUTIL \
+              -e CONFIG_QCOM_KGSL \
+              -e CONFIG_ADRENO_IDLER \
+              -e CONFIG_DEVFREQ_GOV_MSM_ADRENO_TZ \
+              -e CONFIG_MQ_IOSCHED_KYBER \
+              -e CONFIG_IOSCHED_KYBER \
+              -e CONFIG_DEFAULT_KYBER \
+              --set-str CONFIG_DEFAULT_IOSCHED "kyber" \
+              -e CONFIG_TCP_CONG_ADVANCED \
+              -e CONFIG_TCP_CONG_BBR \
+              -e CONFIG_DEFAULT_BBR \
+              --set-str CONFIG_DEFAULT_TCP_CONG "bbr" \
+              -e CONFIG_NET_SCH_FQ \
+              -e CONFIG_NET_SCH_FQ_CODEL \
+              -e CONFIG_PSTORE \
+              -e CONFIG_PSTORE_RAM \
+              -e CONFIG_PSTORE_CONSOLE \
+              -e CONFIG_BUILD_ARM64_DT_OVERLAY
+          }
 
-          make -j$(nproc --all) O=out \
-            ARCH=arm64 \
-            CC="ccache clang" \
-            LD=ld.lld \
-            AR=llvm-ar \
-            NM=llvm-nm \
-            OBJCOPY=llvm-objcopy \
-            OBJDUMP=llvm-objdump \
-            STRIP=llvm-strip \
-            CROSS_COMPILE=aarch64-linux-gnu- \
-            CROSS_COMPILE_ARM32=arm-linux-gnueabi- \
+          apply_kconfig
+          make "${MAKE_ARGS[@]}" olddefconfig
+
+          # Jika olddefconfig masih menurunkan LTO_CLANG karena dependensi negatif (mis. MODVERSIONS/FTRACE), matikan blocker-nya otomatis
+          python3 - << 'EOF'
+          import re
+          from pathlib import Path
+
+          cfg_path = Path("out/.config")
+          cfg = cfg_path.read_text()
+
+          if "CONFIG_LTO_CLANG=y" not in cfg:
+              print("[INFO] CONFIG_LTO_CLANG belum aktif setelah olddefconfig, memeriksa dependensi Kconfig...")
+              kconfig_txt = ""
+              for kf in ["arch/Kconfig", "init/Kconfig", "arch/arm64/Kconfig"]:
+                  p = Path(kf)
+                  if p.exists():
+                      kconfig_txt += "\n" + p.read_text()
+
+              m = re.search(r'config LTO_CLANG\b(.*?)(?=\nconfig |\nmenuconfig |\nchoice |\nendif |\Z)', kconfig_txt, re.S)
+              if m:
+                  block = m.group(1)
+                  neg_deps = re.findall(r'!\s*([A-Z0-9_]+)', block)
+                  for sym in neg_deps:
+                      if sym not in ("LTO_NONE", "LTO_GCC"):
+                          print(f"[AUTO-FIX] Mematikan blocker LTO_CLANG: CONFIG_{sym}")
+                          cfg = re.sub(rf'^CONFIG_{sym}=.*$', f'# CONFIG_{sym} is not set', cfg, flags=re.M)
+                  cfg_path.write_text(cfg)
+          EOF
+
+          apply_kconfig
+          make "${MAKE_ARGS[@]}" olddefconfig
+
+          echo "=== VERIFIKASI CONFIG LTO & COMPILER ==="
+          grep -E "CONFIG_CC_IS_|CONFIG_LD_IS_|CONFIG_LTO|CONFIG_THINLTO" out/.config || true
+
+          make -j$(nproc --all) "${MAKE_ARGS[@]}" \
             KCFLAGS="-march=armv8-a+crypto+crc -mtune=cortex-a76" \
             Image.gz dtbs 2>&1 | tee build.log
 
@@ -341,14 +404,12 @@ jobs:
             grep -E "\*\*\* .* Error 2" build.log > logs/error2.txt || true
             grep -iE "warning:" build.log > logs/warning.txt || true
 
-            # Tampilkan error langsung di kotak Annotations luar (halaman Summary)
             if [ -s "logs/error.txt" ]; then
               while IFS= read -r line; do
                 echo "::error title=Compile / Linker Error::${line}"
               done < <(head -n 20 logs/error.txt)
             fi
 
-            # Tulis laporan lengkap langsung ke halaman Summary luar tanpa perlu download zip
             {
               echo "## Ringkasan Log Compile (${KERNEL_NAME})"
               echo "| File Log | Jumlah Baris |"
@@ -382,7 +443,7 @@ jobs:
           path: logs/
           retention-days: 5
 
-      - name: Pack AnyKernel3 & Upload Kernel Zip
+      - name: Pack AnyKernel3 & Upload Kernel Zip (Final Without DTBO)
         id: pack
         run: |
           git clone --depth=1 --filter=blob:none --sparse \
@@ -393,18 +454,12 @@ jobs:
           mv ak3_repo/AnyKernel3 ./AnyKernel3
           rm -rf ak3_repo
 
-          # Bersihkan sisa file .img jika ada di template AnyKernel3
+          # Hapus semua sisa dtb/dtbo/.img agar memakai dtbo bawaan ROM
           rm -f AnyKernel3/*.img AnyKernel3/dtb AnyKernel3/dtbo
 
-          # Copy Image.gz, dtb, dan dtbo tanpa ekstensi .img
+          # Hanya masukkan Image.gz dan dtb (tanpa dtbo)
           cp -f out/arch/arm64/boot/Image.gz AnyKernel3/Image.gz
           find out/arch/arm64/boot/dts/qcom -name "*.dtb" -exec cat {} + > AnyKernel3/dtb
-
-          if [ -f "out/arch/arm64/boot/dtbo.img" ]; then
-            cp -f out/arch/arm64/boot/dtbo.img AnyKernel3/dtbo
-          else
-            find out/arch/arm64/boot/dts/qcom -name "*.dtbo" -exec cat {} + > AnyKernel3/dtbo
-          fi
 
           if [ -f "AnyKernel3/anykernel.sh" ]; then
             sed -i "s|kernel.string=.*|kernel.string=${KERNEL_NAME} by ${KBUILD_BUILD_USER}|g" AnyKernel3/anykernel.sh
@@ -413,13 +468,43 @@ jobs:
             sed -i "s|device.name3=.*|device.name3=curtana|g" AnyKernel3/anykernel.sh
             sed -i "s|device.name4=.*|device.name4=excalibur|g" AnyKernel3/anykernel.sh
             sed -i "s|device.name5=.*|device.name5=gram|g" AnyKernel3/anykernel.sh
+
+            # Otomatis pasang skrip tuning PELT/schedutil & Adreno ke /data/adb/service.d saat flash
+            cat << 'AK3_EOF' >> AnyKernel3/anykernel.sh
+
+          if [ -d "/data/adb" ]; then
+            ui_print "Installing InterStellar PELT & Adreno boot tweaks...";
+            mkdir -p /data/adb/service.d
+            cat << 'TWEAK_EOF' > /data/adb/service.d/interstellar_tweak.sh
+          #!/system/bin/sh
+          sleep 15
+          P0="/sys/devices/system/cpu/cpufreq/policy0/schedutil"
+          if [ -d "$P0" ]; then
+            [ -f "$P0/up_rate_limit_us" ] && echo 1000 > "$P0/up_rate_limit_us"
+            [ -f "$P0/down_rate_limit_us" ] && echo 5000 > "$P0/down_rate_limit_us"
+            [ -f "$P0/rate_limit_us" ] && echo 2000 > "$P0/rate_limit_us"
+            [ -f "$P0/hispeed_load" ] && echo 85 > "$P0/hispeed_load"
+          fi
+          P6="/sys/devices/system/cpu/cpufreq/policy6/schedutil"
+          if [ -d "$P6" ]; then
+            [ -f "$P6/up_rate_limit_us" ] && echo 500 > "$P6/up_rate_limit_us"
+            [ -f "$P6/down_rate_limit_us" ] && echo 20000 > "$P6/down_rate_limit_us"
+            [ -f "$P6/rate_limit_us" ] && echo 1000 > "$P6/rate_limit_us"
+            [ -f "$P6/hispeed_load" ] && echo 75 > "$P6/hispeed_load"
+          fi
+          [ -f /sys/class/kgsl/kgsl-3d0/bus_split ] && echo 0 > /sys/class/kgsl/kgsl-3d0/bus_split
+          [ -f /sys/class/kgsl/kgsl-3d0/idle_timer ] && echo 100 > /sys/class/kgsl/kgsl-3d0/idle_timer
+          TWEAK_EOF
+            chmod 755 /data/adb/service.d/interstellar_tweak.sh
+          fi
+          AK3_EOF
           fi
 
           echo "Isi folder AnyKernel3 sebelum di-zip:"
           ls -lh AnyKernel3/
 
           TIMESTAMP=$(TZ=Asia/Jakarta date +"%Y%m%d-%H%M")
-          ZIP_NAME="${KERNEL_NAME}-${DEVICE}-${TIMESTAMP}.zip"
+          ZIP_NAME="${KERNEL_NAME}-${DEVICE}-FINAL-${TIMESTAMP}.zip"
           cd AnyKernel3
           zip -r9 "../${ZIP_NAME}" . -x ".git*" "README.md" "*placeholder"
           cd ..
