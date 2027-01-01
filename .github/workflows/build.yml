@@ -420,7 +420,7 @@ jobs:
                       return block + "\n\t\t" + opp_2133
 
                   txt = re.sub(
-                      r'((?:[a-zA-Z0-9_]+:\s*)?opp-(?:1804800000|1866000000)\s*\{[^{}]*\}))',
+                      r'((?:[a-zA-Z0-9_]+:\s*)?opp-(?:1804800000|1866000000)\s*\{[^{}]*\})',
                       add_2133_opp,
                       txt
                   )
@@ -545,7 +545,7 @@ jobs:
           )
           for wflag in "${CANDIDATE_WFLAGS[@]}"; do
             if clang -Werror "$wflag" -x c /dev/null -c -o /dev/null >/dev/null 2>&1; then
-              SAFE_KCFLAGS="$SAFE_KCFLAGS$wflag"
+              SAFE_KCFLAGS="$SAFE_KCFLAGS $wflag"
             fi
           done
           echo "SAFE_KCFLAGS: $SAFE_KCFLAGS"
