@@ -1,4 +1,4 @@
-name: Build InterStellar-V1 Kernel (miatoll)
+name: Build Hydrant-EXT Kernel (miatoll)
 
 on:
   workflow_dispatch:
@@ -44,23 +44,72 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.ccache
-          key: ccache-${{ env.DEVICE }}-zyc24-thinlto-mlgo-${{ github.sha }}
+          key: ccache-${{ env.DEVICE }}-zyc24-susfs155-mlgo-${{ github.sha }}
           restore-keys: |
-            ccache-${{ env.DEVICE }}-zyc24-thinlto-mlgo-
+            ccache-${{ env.DEVICE }}-zyc24-susfs155-mlgo-
 
       - name: Setup ZyC Clang 24 Toolchain
         run: |
           mkdir -p "$HOME/toolchains/zyc-clang"
-          CLANG_URL=$(curl -sL https://raw.githubusercontent.com/ZyCromerZ/Clang/main/Clang-24-last.txt | tr -d '\r\n')
+          CLANG_URL=""
+
+          # 1. Cek manifest ZyC Clang 24 (pakai -f agar 404 tidak masuk ke variabel)
+          for branch in main master; do
+            CANDIDATE=$(curl -fsSL "https://raw.githubusercontent.com/ZyCromerZ/Clang/${branch}/Clang-24-last.txt" 2>/dev/null | tr -d '\r\n' || true)
+            if [[ "$CANDIDATE" == https://* ]]; then
+              CLANG_URL="$CANDIDATE"
+              break
+            fi
+          done
+
+          # 2. Fallback ke GitHub Releases API ZyCromerZ/Clang jika manifest 404
           if [ -z "$CLANG_URL" ]; then
-            CLANG_URL=$(curl -s https://api.github.com/repos/ZyCromerZ/Clang/releases | grep -oE "https://github.com/ZyCromerZ/Clang/releases/download/[^\"']*Clang-24[^\"']*\.tar\.(gz|xz|zst)" | head -n 1)
+            CLANG_URL=$(python3 - << 'EOF'
+          import json, urllib.request
+
+          req = urllib.request.Request(
+              "https://api.github.com/repos/ZyCromerZ/Clang/releases?per_page=100",
+              headers={"User-Agent": "GitHub-Actions"}
+          )
+          with urllib.request.urlopen(req, timeout=30) as resp:
+              releases = json.loads(resp.read().decode())
+
+          chosen = ""
+          for rel in releases:
+              tag = rel.get("tag_name", "")
+              for asset in rel.get("assets", []):
+                  name = asset.get("name", "")
+                  url = asset.get("browser_download_url", "")
+                  if ("Clang-24" in tag or "Clang-24" in name) and name.endswith((".tar.gz", ".tar.xz", ".tar.zst")):
+                      chosen = url
+                      break
+              if chosen:
+                  break
+
+          # Jika Clang-24 belum ada di rilis publik, ambil rilis ZyC Clang terbaru yang tersedia
+          if not chosen:
+              for rel in releases:
+                  for asset in rel.get("assets", []):
+                      name = asset.get("name", "")
+                      url = asset.get("browser_download_url", "")
+                      if "Clang-" in name and name.endswith((".tar.gz", ".tar.xz", ".tar.zst")):
+                          chosen = url
+                          break
+                  if chosen:
+                      break
+
+          print(chosen)
+          EOF
+          )
           fi
-          if [ -z "$CLANG_URL" ]; then
-            echo "Error: URL rilis ZyC Clang 24 tidak ditemukan!"
+
+          if [[ "$CLANG_URL" != https://* ]]; then
+            echo "Error: URL rilis ZyC Clang valid tidak ditemukan!"
             exit 1
           fi
-          echo "Downloading ZyC Clang 24: $CLANG_URL"
-          wget -q "$CLANG_URL" -O zyc-clang.archive
+
+          echo "Downloading ZyC Clang: $CLANG_URL"
+          wget -q --show-progress "$CLANG_URL" -O zyc-clang.archive
           tar -xf zyc-clang.archive -C "$HOME/toolchains/zyc-clang"
           rm -f zyc-clang.archive
 
@@ -69,7 +118,7 @@ jobs:
             echo "Error: folder bin clang tidak ditemukan di $HOME/toolchains/zyc-clang"
             exit 1
           fi
-          echo "ZyC Clang 24 bin ditemukan di: $CLANG_BIN"
+          echo "ZyC Clang bin ditemukan di: $CLANG_BIN"
           echo "$CLANG_BIN" >> $GITHUB_PATH
           "$CLANG_BIN/clang" --version
 
@@ -98,14 +147,12 @@ jobs:
             fi
           }
 
-          # 1. Backport PSI jika belum ada di tree
           if [ ! -f "kernel/sched/psi.c" ] && git rev-parse --verify aosp/android-4.14-stable >/dev/null 2>&1; then
             for c in $(git log --reverse --format="%H" aosp/android-4.14-stable -- kernel/sched/psi.c include/linux/psi.h include/linux/psi_types.h); do
               safe_pick "$c"
             done
           fi
 
-          # 2. Backport perbaikan Binder 5.4 & Schedutil terbaru dari android-4.14-stable
           if git rev-parse --verify aosp/android-4.14-stable >/dev/null 2>&1; then
             for c in $(git log --reverse --format="%H" -n 12 aosp/android-4.14-stable -- drivers/android/binder.c drivers/android/binder_alloc.c); do
               safe_pick "$c"
@@ -115,17 +162,50 @@ jobs:
             done
           fi
 
-          # 3. Backport penyempurnaan Kyber I/O Scheduler dari 5.4
           if git rev-parse --verify stable54/linux-5.4.y >/dev/null 2>&1; then
             for c in $(git log --reverse --format="%H" -n 8 stable54/linux-5.4.y -- block/kyber-iosched.c); do
               safe_pick "$c"
             done
           fi
 
-      - name: Setup KernelSU-Next (Legacy + Manual Hook 4.14)
+      - name: Setup KernelSU-Next (Legacy) + SUSFS v1.5.5
         run: |
-          rm -rf KernelSU KernelSU-Next drivers/kernelsu
+          rm -rf KernelSU KernelSU-Next drivers/kernelsu susfs4ksu
           curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/legacy/kernel/setup.sh" | bash -s legacy
+
+          # Clone susfs4ksu cabang kernel-4.14 dan kunci ke rilis v1.5.5 jika tersedia
+          git clone -b kernel-4.14 https://gitlab.com/simonpunk/susfs4ksu.git susfs4ksu
+          cd susfs4ksu
+          SUS_REF=$(git tag -l "*1.5.5*" | head -n 1)
+          if [ -z "$SUS_REF" ]; then
+            SUS_REF=$(git log --grep="1.5.5" --format="%H" -n 1)
+          fi
+          if [ -n "$SUS_REF" ]; then
+            echo "[SUSFS] Checkout referensi v1.5.5: $SUS_REF"
+            git checkout "$SUS_REF"
+          else
+            echo "[SUSFS] Menggunakan HEAD cabang kernel-4.14"
+          fi
+          cd ..
+
+          # Salin file inti SUSFS ke fs/ dan include/linux/
+          cp -rf susfs4ksu/kernel_patches/fs/* fs/
+          cp -rf susfs4ksu/kernel_patches/include/linux/* include/linux/
+
+          # Terapkan patch SUSFS pada kernel 4.14
+          KERNEL_SUS_PATCH=$(find susfs4ksu/kernel_patches -maxdepth 1 -name "*susfs*4.14*.patch" | head -n 1)
+          if [ -n "$KERNEL_SUS_PATCH" ]; then
+            echo "[SUSFS] Menerapkan $KERNEL_SUS_PATCH"
+            patch -p1 --forward --fuzz=3 < "$KERNEL_SUS_PATCH" || true
+          fi
+
+          # Terapkan patch SUSFS ke direktori KernelSU-Next
+          KSU_SUS_PATCH=$(find susfs4ksu/kernel_patches/KernelSU -maxdepth 1 -name "*susfs*.patch" | head -n 1)
+          if [ -n "$KSU_SUS_PATCH" ] && [ -d "KernelSU-Next" ]; then
+            echo "[SUSFS] Menerapkan $KSU_SUS_PATCH ke KernelSU-Next"
+            patch -d KernelSU-Next -p1 --forward --fuzz=3 < "$KSU_SUS_PATCH" || true
+          fi
+          rm -rf susfs4ksu
 
           python3 - << 'EOF'
           from pathlib import Path
@@ -373,7 +453,7 @@ jobs:
               print("[SKIP] Anchor DT qcom,bus-control / qcom,idle-timeout tidak ditemukan")
           EOF
 
-      - name: Configure & Compile Kernel (ZyC Clang 24 + ThinLTO + MLGO + HZ=300)
+      - name: Configure & Compile Kernel (ZyC Clang + ThinLTO + MLGO + SUSFS v1.5.5 + HZ=300)
         run: |
           set -eo pipefail
 
@@ -394,7 +474,6 @@ jobs:
           fi
           echo "Using defconfig: $DEFCONFIG"
 
-          # Deteksi dukungan MLGO pada compiler (clang) sekaligus ThinLTO linker (ld.lld)
           MLGO_FLAGS=""
           for flag in "-mllvm -enable-ml-inliner=release" "-mllvm -regalloc-enable-advisor=release"; do
             if clang -x c /dev/null -c -o /tmp/test_mlgo.o $flag >/dev/null 2>&1 && \
@@ -436,6 +515,21 @@ jobs:
               -e CONFIG_KSU \
               -e CONFIG_KSU_MANUAL_HOOK \
               -d CONFIG_KPROBES \
+              -e CONFIG_KSU_SUSFS \
+              -e CONFIG_KSU_SUSFS_SUS_PATH \
+              -e CONFIG_KSU_SUSFS_SUS_MOUNT \
+              -e CONFIG_KSU_SUSFS_AUTO_ADD_SUS_KSU_DEFAULT_MOUNT \
+              -e CONFIG_KSU_SUSFS_AUTO_ADD_SUS_BIND_MOUNT \
+              -e CONFIG_KSU_SUSFS_SUS_KSTAT \
+              -e CONFIG_KSU_SUSFS_TRY_UMOUNT \
+              -e CONFIG_KSU_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT \
+              -e CONFIG_KSU_SUSFS_SPOOF_UNAME \
+              -e CONFIG_KSU_SUSFS_ENABLE_LOG \
+              -e CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
+              -e CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG \
+              -e CONFIG_KSU_SUSFS_OPEN_REDIRECT \
+              -e CONFIG_KSU_SUSFS_SUS_SU \
+              -e CONFIG_KSU_SUSFS_HAS_MAGIC_MOUNT \
               -e CONFIG_LTO \
               -e CONFIG_LTO_CLANG \
               -e CONFIG_THINLTO \
@@ -496,10 +590,9 @@ jobs:
           apply_kconfig
           make "${MAKE_ARGS[@]}" olddefconfig
 
-          echo "=== VERIFIKASI CONFIG LTO, HZ, PSI & COMPILER ==="
-          grep -E "CONFIG_CC_IS_|CONFIG_LD_IS_|CONFIG_LTO|CONFIG_THINLTO|CONFIG_HZ|CONFIG_PSI|CONFIG_DEFAULT_IOSCHED" out/.config || true
+          echo "=== VERIFIKASI CONFIG LTO, HZ, PSI & SUSFS v1.5.5 ==="
+          grep -E "CONFIG_CC_IS_|CONFIG_LD_IS_|CONFIG_LTO|CONFIG_THINLTO|CONFIG_HZ|CONFIG_PSI|CONFIG_KSU_SUSFS|CONFIG_DEFAULT_IOSCHED" out/.config || true
 
-          # Hindari -march=armv8-a+crypto+crc di KCFLAGS agar Clang 24 tidak menyisipkan instruksi NEON di kernel mode
           make -j$(nproc --all) "${MAKE_ARGS[@]}" \
             KCFLAGS="-mtune=cortex-a76${MLGO_FLAGS} -Wno-error -Wno-vectorizer-no-neon -Wno-declaration-after-statement -Wno-unused-variable -Wno-typedef-redefinition -Wno-void-pointer-to-int-cast -Wno-unused-function -Wno-enum-constexpr-conversion -Wno-single-bit-bitfield-constant-conversion -Wno-incompatible-function-pointer-types -Wno-int-conversion -Wno-implicit-function-declaration -Wno-gnu-variable-sized-type-not-at-end -Wno-tautological-constant-out-of-range-compare" \
             Image.gz dtbs 2>&1 | tee build.log
@@ -569,32 +662,32 @@ jobs:
           mv ak3_repo/AnyKernel3 ./AnyKernel3
           rm -rf ak3_repo
 
-          # Hapus semua sisa dtb/dtbo/.img agar memakai dtbo bawaan ROM
           rm -f AnyKernel3/*.img AnyKernel3/dtb AnyKernel3/dtbo
 
-          # Hanya masukkan Image.gz dan dtb (tanpa dtbo)
           cp -f out/arch/arm64/boot/Image.gz AnyKernel3/Image.gz
           find out/arch/arm64/boot/dts -name "*.dtb" -exec cat {} + > AnyKernel3/dtb
 
-          # Pengaman anti-bootloop: pastikan Image.gz dan dtb tidak kosong (0 byte)
           if [ ! -s "AnyKernel3/Image.gz" ] || [ ! -s "AnyKernel3/dtb" ]; then
             echo "FATAL: Image.gz atau dtb kosong! Membatalkan pembuatan zip untuk mencegah bootloop."
             exit 1
           fi
 
-          if [ -f "AnyKernel3/anykernel.sh" ]; then
-            sed -i "s|kernel.string=.*|kernel.string=${KERNEL_NAME} by ${KBUILD_BUILD_USER}|g" AnyKernel3/anykernel.sh
-            sed -i "s|device.name1=.*|device.name1=miatoll|g" AnyKernel3/anykernel.sh
-            sed -i "s|device.name2=.*|device.name2=joyeuse|g" AnyKernel3/anykernel.sh
-            sed -i "s|device.name3=.*|device.name3=curtana|g" AnyKernel3/anykernel.sh
-            sed -i "s|device.name4=.*|device.name4=excalibur|g" AnyKernel3/anykernel.sh
-            sed -i "s|device.name5=.*|device.name5=gram|g" AnyKernel3/anykernel.sh
+          python3 - << 'EOF'
+          import os, re
+          from pathlib import Path
 
-            # Otomatis pasang skrip tuning PELT/schedutil, Adreno & SUSFS wrapper ke /data/adb saat flash
-            cat << 'AK3_EOF' >> AnyKernel3/anykernel.sh
+          ak_sh = Path("AnyKernel3/anykernel.sh")
+          if ak_sh.exists():
+              txt = ak_sh.read_text()
+              kname = os.environ["KERNEL_NAME"]
+              kuser = os.environ["KBUILD_BUILD_USER"]
+              txt = re.sub(r'kernel\.string=.*', f'kernel.string={kname} by {kuser}', txt)
+              for idx, dev in enumerate(["miatoll", "joyeuse", "curtana", "excalibur", "gram"], start=1):
+                  txt = re.sub(rf'device\.name{idx}=.*', f'device.name{idx}={dev}', txt)
 
+              extra_script = '''
           if [ -d "/data/adb" ]; then
-            ui_print "Installing InterStellar PELT, Adreno & SUSFS boot scripts...";
+            ui_print "Installing PELT, Adreno & SUSFS v1.5.5 boot scripts...";
             mkdir -p /data/adb/service.d /data/adb/post-fs-data.d
 
             cat << 'SUS_EOF' > /data/adb/post-fs-data.d/horizon_susfs_fix.sh
@@ -639,8 +732,10 @@ jobs:
           TWEAK_EOF
             chmod 755 /data/adb/service.d/interstellar_tweak.sh
           fi
-          AK3_EOF
-          fi
+          '''
+              cleaned = "\n".join(line[10:] if line.startswith("          ") else line for line in extra_script.splitlines())
+              ak_sh.write_text(txt + "\n" + cleaned + "\n")
+          EOF
 
           echo "Isi folder AnyKernel3 sebelum di-zip:"
           ls -lh AnyKernel3/
