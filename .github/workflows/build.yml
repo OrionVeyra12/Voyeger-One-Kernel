@@ -365,7 +365,7 @@ jobs:
           ])
           EOF
 
-      - name: Patch HZ=300 Default, PELT Schedutil & Adreno 618 KGSL
+      - name: Patch HZ=300 Default, DDR 2133 MHz OPP, PELT Schedutil & Adreno 618 KGSL
         run: |
           python3 - << 'EOF'
           import re
@@ -380,7 +380,56 @@ jobs:
                   kconfig_hz.write_text(hz_new)
                   print("[PATCHED] Default Timer frequency diubah ke HZ_300 di kernel/Kconfig.hz")
 
-          # 1. Patch default PELT schedutil tunables di kernel/sched/cpufreq_schedutil.c
+          # 1. Unlock DDR/Bus Bandwidth 2133 MHz OPP di DTS (aman tanpa menyentuh rail voltase RPMh)
+          dts_dir = Path("arch/arm64/boot/dts/qcom")
+          ddr_patched = 0
+          if dts_dir.exists():
+              dts_files = set()
+              for pattern in ["*sm6250*.dts*", "*atoll*.dts*", "*miatoll*.dts*"]:
+                  dts_files.update(dts_dir.rglob(pattern))
+
+              for dtsi in sorted(dts_files):
+                  txt = dtsi.read_text()
+                  orig = txt
+
+                  # Tambahkan langkah bandwidth 16254 MB/s (LPDDR4X 2133 MHz) setelah 13763 / 14236 MB/s
+                  def add_bw_2133(match):
+                      head, tail = match.group(1), match.group(2)
+                      if "16254" in head or "16254" in tail:
+                          return match.group(0)
+                      return f"{head} 16254{tail}"
+
+                  txt = re.sub(
+                      r'(qcom,bw-tbl\s*=\s*<[^>]*?\b(?:13763|14236)\b)([^>]*?>)',
+                      add_bw_2133,
+                      txt
+                  )
+
+                  # Tambahkan OPP 2133000000 Hz jika ada blok opp-1804800000 / opp-1866000000 tanpa opp-microvolt
+                  def add_2133_opp(match):
+                      block = match.group(0)
+                      if "2133000000" in block or "opp-microvolt" in block:
+                          return block
+                      last_opp = match.group(1)
+                      opp_2133 = re.sub(r'opp-\d+', 'opp-2133000000', last_opp)
+                      opp_2133 = re.sub(r'opp-hz\s*=\s*<[^>]+>;', 'opp-hz = /bits/ 64 <2133000000>;', opp_2133)
+                      return block + "\n\t\t" + opp_2133
+
+                  txt = re.sub(
+                      r'((opp-(?:1804800000|1866000000)\s*\{[^{}]*\}))',
+                      add_2133_opp,
+                      txt
+                  )
+
+                  if txt != orig:
+                      dtsi.write_text(txt)
+                      print(f"[PATCHED] DDR/Bus 2133 MHz OPP ditambahkan ke {dtsi}")
+                      ddr_patched += 1
+
+          if ddr_patched == 0:
+              print("[SKIP] Tabel OPP DDR 1804/1866 MHz non-voltase tidak ditemukan pada DTS")
+
+          # 2. Patch default PELT schedutil tunables di kernel/sched/cpufreq_schedutil.c
           schedutil = Path("kernel/sched/cpufreq_schedutil.c")
           if schedutil.exists():
               txt = schedutil.read_text()
@@ -411,7 +460,7 @@ jobs:
           else:
               print("[SKIP] kernel/sched/cpufreq_schedutil.c tidak ditemukan")
 
-          # 2. Patch KGSL bus_control=false & interval_timeout=100ms setelah pembacaan DT
+          # 3. Patch KGSL bus_control=false & interval_timeout=100ms setelah pembacaan DT
           patched = False
           for cfile in Path("drivers/gpu/msm").glob("*.c"):
               txt = cfile.read_text()
@@ -453,7 +502,7 @@ jobs:
               print("[SKIP] Anchor DT qcom,bus-control / qcom,idle-timeout tidak ditemukan")
           EOF
 
-      - name: Configure & Compile Kernel (ZyC Clang + ThinLTO + MLGO + SUSFS v1.5.5 + HZ=300)
+      - name: Configure & Compile Kernel (ZyC Clang + ThinLTO + MLGO + SUSFS v1.5.5 + DDR 2133 + HZ=300)
         run: |
           set -eo pipefail
 
@@ -485,6 +534,29 @@ jobs:
             fi
           done
           rm -f /tmp/test_mlgo.o
+
+          # Saring otomatis KCFLAGS terhadap biner ZyC Clang 24 agar tidak gagal di unknown warning option
+          SAFE_KCFLAGS="-mtune=cortex-a76${MLGO_FLAGS} -Wno-error -Wno-unknown-warning-option"
+          CANDIDATE_WFLAGS=(
+            "-Wno-vectorizer-no-neon"
+            "-Wno-declaration-after-statement"
+            "-Wno-unused-variable"
+            "-Wno-typedef-redefinition"
+            "-Wno-void-pointer-to-int-cast"
+            "-Wno-unused-function"
+            "-Wno-bitfield-constant-conversion"
+            "-Wno-incompatible-function-pointer-types"
+            "-Wno-int-conversion"
+            "-Wno-implicit-function-declaration"
+            "-Wno-gnu-variable-sized-type-not-at-end"
+            "-Wno-tautological-constant-out-of-range-compare"
+          )
+          for wflag in "${CANDIDATE_WFLAGS[@]}"; do
+            if clang -Werror "$wflag" -x c /dev/null -c -o /dev/null >/dev/null 2>&1; then
+              SAFE_KCFLAGS="$SAFE_KCFLAGS $wflag"
+            fi
+          done
+          echo "SAFE_KCFLAGS: $SAFE_KCFLAGS"
 
           MAKE_ARGS=(
             O=out
@@ -594,7 +666,7 @@ jobs:
           grep -E "CONFIG_CC_IS_|CONFIG_LD_IS_|CONFIG_LTO|CONFIG_THINLTO|CONFIG_HZ|CONFIG_PSI|CONFIG_KSU_SUSFS|CONFIG_DEFAULT_IOSCHED" out/.config || true
 
           make -j$(nproc --all) "${MAKE_ARGS[@]}" \
-            KCFLAGS="-mtune=cortex-a76${MLGO_FLAGS} -Wno-error -Wno-vectorizer-no-neon -Wno-declaration-after-statement -Wno-unused-variable -Wno-typedef-redefinition -Wno-void-pointer-to-int-cast -Wno-unused-function -Wno-enum-constexpr-conversion -Wno-single-bit-bitfield-constant-conversion -Wno-incompatible-function-pointer-types -Wno-int-conversion -Wno-implicit-function-declaration -Wno-gnu-variable-sized-type-not-at-end -Wno-tautological-constant-out-of-range-compare" \
+            KCFLAGS="$SAFE_KCFLAGS" \
             Image.gz dtbs 2>&1 | tee build.log
 
       - name: Separate Error, Error1, Error2 & Warning Logs (Outer Summary)
