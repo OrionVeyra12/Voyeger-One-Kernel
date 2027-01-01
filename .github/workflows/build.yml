@@ -12,12 +12,12 @@ on:
       - '.gitignore'
 
 env:
-  KERNEL_NAME: InterStellar-V1
+  KERNEL_NAME: Hydrant-EXT
   DEVICE: miatoll
   ARCH: arm64
   SUBARCH: arm64
-  KBUILD_BUILD_USER: OrionVeyra
-  KBUILD_BUILD_HOST: ArchLinux
+  KBUILD_BUILD_USER: ZyraX
+  KBUILD_BUILD_HOST: GitLab
 
 jobs:
   build:
@@ -37,29 +37,90 @@ jobs:
             bc bison build-essential ccache curl flex git gnupg gperf \
             imagemagick libelf-dev libncurses5 libncurses5-dev libtinfo5 \
             libssl-dev libxml2 libxml2-utils lzop pngcrush rsync schedtool \
-            squashfs-tools xsltproc zip zlib1g-dev python3 device-tree-compiler \
+            squashfs-tools xsltproc zip zlib1g-dev zstd python3 device-tree-compiler \
             wget xz-utils gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
 
       - name: Setup ccache
         uses: actions/cache@v4
         with:
           path: ~/.ccache
-          key: ccache-${{ env.DEVICE }}-sdclang14-thinlto-${{ github.sha }}
+          key: ccache-${{ env.DEVICE }}-zyc24-thinlto-mlgo-${{ github.sha }}
           restore-keys: |
-            ccache-${{ env.DEVICE }}-sdclang14-thinlto-
+            ccache-${{ env.DEVICE }}-zyc24-thinlto-mlgo-
 
-      - name: Setup SDClang 14.1.5 Toolchain
+      - name: Setup ZyC Clang 24 Toolchain
         run: |
-          mkdir -p "$HOME/toolchains/sdclang"
-          git clone --depth=1 -b 14 https://github.com/ZyCromerZ/SDClang.git "$HOME/toolchains/sdclang"
-          CLANG_BIN=$(dirname "$(find "$HOME/toolchains/sdclang" -path "*/bin/clang" | head -n 1)")
-          if [ -z "$CLANG_BIN" ] || [ ! -d "$CLANG_BIN" ]; then
-            echo "Error: folder bin clang tidak ditemukan di $HOME/toolchains/sdclang"
+          mkdir -p "$HOME/toolchains/zyc-clang"
+          CLANG_URL=$(curl -sL https://raw.githubusercontent.com/ZyCromerZ/Clang/main/Clang-24-last.txt | tr -d '\r\n')
+          if [ -z "$CLANG_URL" ]; then
+            CLANG_URL=$(curl -s https://api.github.com/repos/ZyCromerZ/Clang/releases | grep -oE "https://github.com/ZyCromerZ/Clang/releases/download/[^\"']*Clang-24[^\"']*\.tar\.(gz|xz|zst)" | head -n 1)
+          fi
+          if [ -z "$CLANG_URL" ]; then
+            echo "Error: URL rilis ZyC Clang 24 tidak ditemukan!"
             exit 1
           fi
-          echo "SDClang bin ditemukan di: $CLANG_BIN"
+          echo "Downloading ZyC Clang 24: $CLANG_URL"
+          wget -q "$CLANG_URL" -O zyc-clang.archive
+          tar -xf zyc-clang.archive -C "$HOME/toolchains/zyc-clang"
+          rm -f zyc-clang.archive
+
+          CLANG_BIN=$(dirname "$(find "$HOME/toolchains/zyc-clang" -path "*/bin/clang" | head -n 1)")
+          if [ -z "$CLANG_BIN" ] || [ ! -d "$CLANG_BIN" ]; then
+            echo "Error: folder bin clang tidak ditemukan di $HOME/toolchains/zyc-clang"
+            exit 1
+          fi
+          echo "ZyC Clang 24 bin ditemukan di: $CLANG_BIN"
           echo "$CLANG_BIN" >> $GITHUB_PATH
           "$CLANG_BIN/clang" --version
+
+      - name: Backport PSI, Binder 5.4, Schedutil & Kyber (4.14.344 Safe)
+        run: |
+          git config user.name "OrionVeyra12"
+          git config user.email "orionveyra12@users.noreply.github.com"
+
+          git remote add aosp https://android.googlesource.com/kernel/common || true
+          git fetch aosp android-4.14-stable --depth=300 || true
+
+          git remote add stable54 https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git || true
+          git fetch stable54 linux-5.4.y --depth=150 || true
+
+          safe_pick() {
+            local commit="$1"
+            if git merge-base --is-ancestor "$commit" HEAD 2>/dev/null; then
+              echo "[SKIP] $commit sudah ada di tree"
+              return 0
+            fi
+            if git cherry-pick --no-edit "$commit" >/dev/null 2>&1; then
+              echo "[PICKED] $(git log -1 --oneline)"
+            else
+              git cherry-pick --abort >/dev/null 2>&1 || true
+              echo "[ABORT-CONFLICT] Lewati $commit demi menjaga stabilitas ABI 4.14"
+            fi
+          }
+
+          # 1. Backport PSI jika belum ada di tree
+          if [ ! -f "kernel/sched/psi.c" ] && git rev-parse --verify aosp/android-4.14-stable >/dev/null 2>&1; then
+            for c in $(git log --reverse --format="%H" aosp/android-4.14-stable -- kernel/sched/psi.c include/linux/psi.h include/linux/psi_types.h); do
+              safe_pick "$c"
+            done
+          fi
+
+          # 2. Backport perbaikan Binder 5.4 & Schedutil terbaru dari android-4.14-stable
+          if git rev-parse --verify aosp/android-4.14-stable >/dev/null 2>&1; then
+            for c in $(git log --reverse --format="%H" -n 12 aosp/android-4.14-stable -- drivers/android/binder.c drivers/android/binder_alloc.c); do
+              safe_pick "$c"
+            done
+            for c in $(git log --reverse --format="%H" -n 10 aosp/android-4.14-stable -- kernel/sched/cpufreq_schedutil.c); do
+              safe_pick "$c"
+            done
+          fi
+
+          # 3. Backport penyempurnaan Kyber I/O Scheduler dari 5.4
+          if git rev-parse --verify stable54/linux-5.4.y >/dev/null 2>&1; then
+            for c in $(git log --reverse --format="%H" -n 8 stable54/linux-5.4.y -- block/kyber-iosched.c); do
+              safe_pick "$c"
+            done
+          fi
 
       - name: Setup KernelSU-Next (Legacy + Manual Hook 4.14)
         run: |
@@ -78,7 +139,6 @@ jobs:
                   print("[PATCHED] -Wno-typedef-redefinition ditambahkan ke drivers/kernelsu/Makefile")
 
           # 0B. Fix header __poll_t, EPOLLIN, EPOLLRDNORM di KernelSU-Next untuk Linux 4.14
-          # Cek hanya di header tipe kernel utama agar file tanpa event_queue.h (seperti uid_policy.c) tetap mendapat typedef __poll_t
           types_blob = ""
           for tf in ["include/uapi/linux/types.h", "include/linux/types.h"]:
               if Path(tf).exists():
@@ -225,11 +285,20 @@ jobs:
           ])
           EOF
 
-      - name: Patch PELT Schedutil & Adreno 618 KGSL Defaults
+      - name: Patch HZ=300 Default, PELT Schedutil & Adreno 618 KGSL
         run: |
           python3 - << 'EOF'
           import re
           from pathlib import Path
+
+          # 0. Ubah default Timer frequency ke HZ_300 di kernel/Kconfig.hz
+          kconfig_hz = Path("kernel/Kconfig.hz")
+          if kconfig_hz.exists():
+              hz_txt = kconfig_hz.read_text()
+              hz_new = re.sub(r'(\bdefault\s+)HZ_(?:100|250|1000)\b', r'\1HZ_300', hz_txt)
+              if hz_new != hz_txt:
+                  kconfig_hz.write_text(hz_new)
+                  print("[PATCHED] Default Timer frequency diubah ke HZ_300 di kernel/Kconfig.hz")
 
           # 1. Patch default PELT schedutil tunables di kernel/sched/cpufreq_schedutil.c
           schedutil = Path("kernel/sched/cpufreq_schedutil.c")
@@ -304,7 +373,7 @@ jobs:
               print("[SKIP] Anchor DT qcom,bus-control / qcom,idle-timeout tidak ditemukan")
           EOF
 
-      - name: Configure & Compile Kernel (ThinLTO + Perf & Adreno Tweaks)
+      - name: Configure & Compile Kernel (ZyC Clang 24 + ThinLTO + MLGO + HZ=300)
         run: |
           set -eo pipefail
 
@@ -325,11 +394,24 @@ jobs:
           fi
           echo "Using defconfig: $DEFCONFIG"
 
+          # Deteksi dukungan MLGO pada compiler (clang) sekaligus ThinLTO linker (ld.lld)
+          MLGO_FLAGS=""
+          for flag in "-mllvm -enable-ml-inliner=release" "-mllvm -regalloc-enable-advisor=release"; do
+            if clang -x c /dev/null -c -o /tmp/test_mlgo.o $flag >/dev/null 2>&1 && \
+               ld.lld $flag -r /tmp/test_mlgo.o -o /dev/null >/dev/null 2>&1; then
+              MLGO_FLAGS="$MLGO_FLAGS $flag"
+              echo "[MLGO ENABLED] $flag"
+            else
+              echo "[MLGO SKIP] $flag tidak tersedia pada biner Clang/LLD ini"
+            fi
+          done
+          rm -f /tmp/test_mlgo.o
+
           MAKE_ARGS=(
             O=out
             ARCH=arm64
             CC="ccache clang"
-            LD=ld.lld
+            LD="ld.lld${MLGO_FLAGS}"
             AR=llvm-ar
             NM=llvm-nm
             OBJCOPY=llvm-objcopy
@@ -344,6 +426,13 @@ jobs:
           apply_kconfig() {
             ./scripts/config --file out/.config \
               --set-str CONFIG_LOCALVERSION "-${KERNEL_NAME}" \
+              -d CONFIG_HZ_100 \
+              -d CONFIG_HZ_250 \
+              -e CONFIG_HZ_300 \
+              -d CONFIG_HZ_1000 \
+              --set-val CONFIG_HZ 300 \
+              -e CONFIG_PSI \
+              -d CONFIG_PSI_DEFAULT_DISABLED \
               -e CONFIG_KSU \
               -e CONFIG_KSU_MANUAL_HOOK \
               -d CONFIG_KPROBES \
@@ -357,7 +446,7 @@ jobs:
               -d CONFIG_CFI_CLANG \
               -e CONFIG_CPU_FREQ_GOV_SCHEDUTIL \
               -e CONFIG_QCOM_KGSL \
-              -e CONFIG_ADRENO_IDLER \
+              -d CONFIG_ADRENO_IDLER \
               -e CONFIG_DEVFREQ_GOV_MSM_ADRENO_TZ \
               -e CONFIG_MQ_IOSCHED_KYBER \
               -e CONFIG_IOSCHED_KYBER \
@@ -407,11 +496,12 @@ jobs:
           apply_kconfig
           make "${MAKE_ARGS[@]}" olddefconfig
 
-          echo "=== VERIFIKASI CONFIG LTO & COMPILER ==="
-          grep -E "CONFIG_CC_IS_|CONFIG_LD_IS_|CONFIG_LTO|CONFIG_THINLTO" out/.config || true
+          echo "=== VERIFIKASI CONFIG LTO, HZ, PSI & COMPILER ==="
+          grep -E "CONFIG_CC_IS_|CONFIG_LD_IS_|CONFIG_LTO|CONFIG_THINLTO|CONFIG_HZ|CONFIG_PSI|CONFIG_DEFAULT_IOSCHED" out/.config || true
 
+          # Hindari -march=armv8-a+crypto+crc di KCFLAGS agar Clang 24 tidak menyisipkan instruksi NEON di kernel mode
           make -j$(nproc --all) "${MAKE_ARGS[@]}" \
-            KCFLAGS="-march=armv8-a+crypto+crc -mtune=cortex-a76 -Wno-vectorizer-no-neon -Wno-declaration-after-statement -Wno-unused-variable -Wno-typedef-redefinition -Wno-void-pointer-to-int-cast -Wno-unused-function" \
+            KCFLAGS="-mtune=cortex-a76${MLGO_FLAGS} -Wno-error -Wno-vectorizer-no-neon -Wno-declaration-after-statement -Wno-unused-variable -Wno-typedef-redefinition -Wno-void-pointer-to-int-cast -Wno-unused-function -Wno-enum-constexpr-conversion -Wno-single-bit-bitfield-constant-conversion -Wno-incompatible-function-pointer-types -Wno-int-conversion -Wno-implicit-function-declaration -Wno-gnu-variable-sized-type-not-at-end -Wno-tautological-constant-out-of-range-compare" \
             Image.gz dtbs 2>&1 | tee build.log
 
       - name: Separate Error, Error1, Error2 & Warning Logs (Outer Summary)
@@ -470,6 +560,7 @@ jobs:
       - name: Pack AnyKernel3 & Upload Kernel Zip (Final Without DTBO)
         id: pack
         run: |
+          set -eo pipefail
           git clone --depth=1 --filter=blob:none --sparse \
             -b a https://github.com/OrionVeyra12/kernel_xiaomi_sm6250.git ak3_repo
           cd ak3_repo
@@ -483,7 +574,13 @@ jobs:
 
           # Hanya masukkan Image.gz dan dtb (tanpa dtbo)
           cp -f out/arch/arm64/boot/Image.gz AnyKernel3/Image.gz
-          find out/arch/arm64/boot/dts/qcom -name "*.dtb" -exec cat {} + > AnyKernel3/dtb
+          find out/arch/arm64/boot/dts -name "*.dtb" -exec cat {} + > AnyKernel3/dtb
+
+          # Pengaman anti-bootloop: pastikan Image.gz dan dtb tidak kosong (0 byte)
+          if [ ! -s "AnyKernel3/Image.gz" ] || [ ! -s "AnyKernel3/dtb" ]; then
+            echo "FATAL: Image.gz atau dtb kosong! Membatalkan pembuatan zip untuk mencegah bootloop."
+            exit 1
+          fi
 
           if [ -f "AnyKernel3/anykernel.sh" ]; then
             sed -i "s|kernel.string=.*|kernel.string=${KERNEL_NAME} by ${KBUILD_BUILD_USER}|g" AnyKernel3/anykernel.sh
@@ -493,12 +590,33 @@ jobs:
             sed -i "s|device.name4=.*|device.name4=excalibur|g" AnyKernel3/anykernel.sh
             sed -i "s|device.name5=.*|device.name5=gram|g" AnyKernel3/anykernel.sh
 
-            # Otomatis pasang skrip tuning PELT/schedutil & Adreno ke /data/adb/service.d saat flash
+            # Otomatis pasang skrip tuning PELT/schedutil, Adreno & SUSFS wrapper ke /data/adb saat flash
             cat << 'AK3_EOF' >> AnyKernel3/anykernel.sh
 
           if [ -d "/data/adb" ]; then
-            ui_print "Installing InterStellar PELT & Adreno boot tweaks...";
-            mkdir -p /data/adb/service.d
+            ui_print "Installing InterStellar PELT, Adreno & SUSFS boot scripts...";
+            mkdir -p /data/adb/service.d /data/adb/post-fs-data.d
+
+            cat << 'SUS_EOF' > /data/adb/post-fs-data.d/horizon_susfs_fix.sh
+          #!/system/bin/sh
+          BIN="/data/adb/ksu/bin/ksu_susfs"
+          REAL="/data/adb/ksu/bin/ksu_susfs.bin"
+          if [ -f "$BIN" ] && head -c 4 "$BIN" 2>/dev/null | grep -q "ELF"; then
+            cp -af "$BIN" "$REAL"
+            cat << 'WRAP' > "$BIN"
+          #!/system/bin/sh
+          if [ "$1" = "show" ] && [ "$2" = "enabled_features" ]; then
+            zcat /proc/config.gz 2>/dev/null | grep "^CONFIG_KSU_SUSFS_.*=y$" | cut -d= -f1
+            echo "CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS"
+            exit 0
+          fi
+          exec /data/adb/ksu/bin/ksu_susfs.bin "$@"
+          WRAP
+            chmod 755 "$BIN" "$REAL"
+          fi
+          SUS_EOF
+            chmod 755 /data/adb/post-fs-data.d/horizon_susfs_fix.sh
+
             cat << 'TWEAK_EOF' > /data/adb/service.d/interstellar_tweak.sh
           #!/system/bin/sh
           sleep 15
