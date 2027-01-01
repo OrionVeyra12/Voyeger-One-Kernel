@@ -44,9 +44,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.ccache
-          key: ccache-${{ env.DEVICE }}-zyc24-susfs155-mlgo-${{ github.sha }}
+          key: ccache-${{ env.DEVICE }}-zyc24-susfs155-${{ github.sha }}
           restore-keys: |
-            ccache-${{ env.DEVICE }}-zyc24-susfs155-mlgo-
+            ccache-${{ env.DEVICE }}-zyc24-susfs155-
 
       - name: Setup ZyC Clang 24 Toolchain
         run: |
@@ -205,6 +205,9 @@ jobs:
             echo "[SUSFS] Menerapkan $KSU_SUS_PATCH ke KernelSU-Next"
             patch -d KernelSU-Next -p1 --forward --fuzz=3 < "$KSU_SUS_PATCH" || true
           fi
+
+          echo "=== CEK REJECT PATCH SUSFS ==="
+          find fs include drivers/kernelsu KernelSU-Next -name "*.rej" -exec head -n 40 {} + 2>/dev/null || true
           rm -rf susfs4ksu
 
           python3 - << 'EOF'
@@ -380,7 +383,7 @@ jobs:
                   kconfig_hz.write_text(hz_new)
                   print("[PATCHED] Default Timer frequency diubah ke HZ_300 di kernel/Kconfig.hz")
 
-          # 1. Unlock DDR/Bus Bandwidth 2133 MHz OPP di DTS (aman tanpa menyentuh rail voltase RPMh)
+          # 1. Unlock DDR/Bus Bandwidth 2133 MHz OPP di DTS (aman tanpa menyentuh rail voltase RPMh & anti duplicate label)
           dts_dir = Path("arch/arm64/boot/dts/qcom")
           ddr_patched = 0
           if dts_dir.exists():
@@ -411,12 +414,13 @@ jobs:
                       if "2133000000" in block or "opp-microvolt" in block:
                           return block
                       last_opp = match.group(1)
-                      opp_2133 = re.sub(r'opp-\d+', 'opp-2133000000', last_opp)
+                      opp_2133 = re.sub(r'\b[a-zA-Z0-9_]+:\s*(?=opp-)', '', last_opp)
+                      opp_2133 = re.sub(r'opp-\d+', 'opp-2133000000', opp_2133)
                       opp_2133 = re.sub(r'opp-hz\s*=\s*<[^>]+>;', 'opp-hz = /bits/ 64 <2133000000>;', opp_2133)
                       return block + "\n\t\t" + opp_2133
 
                   txt = re.sub(
-                      r'((opp-(?:1804800000|1866000000)\s*\{[^{}]*\}))',
+                      r'((?:[a-zA-Z0-9_]+:\s*)?opp-(?:1804800000|1866000000)\s*\{[^{}]*\}))',
                       add_2133_opp,
                       txt
                   )
@@ -502,7 +506,7 @@ jobs:
               print("[SKIP] Anchor DT qcom,bus-control / qcom,idle-timeout tidak ditemukan")
           EOF
 
-      - name: Configure & Compile Kernel (ZyC Clang + ThinLTO + MLGO + SUSFS v1.5.5 + DDR 2133 + HZ=300)
+      - name: Configure & Compile Kernel (ZyC Clang 24 + ThinLTO + SUSFS v1.5.5 + DDR 2133 + HZ=300)
         run: |
           set -eo pipefail
 
@@ -523,20 +527,8 @@ jobs:
           fi
           echo "Using defconfig: $DEFCONFIG"
 
-          MLGO_FLAGS=""
-          for flag in "-mllvm -enable-ml-inliner=release" "-mllvm -regalloc-enable-advisor=release"; do
-            if clang -x c /dev/null -c -o /tmp/test_mlgo.o $flag >/dev/null 2>&1 && \
-               ld.lld $flag -r /tmp/test_mlgo.o -o /dev/null >/dev/null 2>&1; then
-              MLGO_FLAGS="$MLGO_FLAGS $flag"
-              echo "[MLGO ENABLED] $flag"
-            else
-              echo "[MLGO SKIP] $flag tidak tersedia pada biner Clang/LLD ini"
-            fi
-          done
-          rm -f /tmp/test_mlgo.o
-
-          # Saring otomatis KCFLAGS terhadap biner ZyC Clang 24 agar tidak gagal di unknown warning option
-          SAFE_KCFLAGS="-mtune=cortex-a76${MLGO_FLAGS} -Wno-error -Wno-unknown-warning-option"
+          # Saring otomatis KCFLAGS terhadap biner ZyC Clang 24 tanpa flag MLGO
+          SAFE_KCFLAGS="-mtune=cortex-a76 -Wno-error -Wno-unknown-warning-option"
           CANDIDATE_WFLAGS=(
             "-Wno-vectorizer-no-neon"
             "-Wno-declaration-after-statement"
@@ -553,7 +545,7 @@ jobs:
           )
           for wflag in "${CANDIDATE_WFLAGS[@]}"; do
             if clang -Werror "$wflag" -x c /dev/null -c -o /dev/null >/dev/null 2>&1; then
-              SAFE_KCFLAGS="$SAFE_KCFLAGS $wflag"
+              SAFE_KCFLAGS="$SAFE_KCFLAGS$wflag"
             fi
           done
           echo "SAFE_KCFLAGS: $SAFE_KCFLAGS"
@@ -562,7 +554,7 @@ jobs:
             O=out
             ARCH=arm64
             CC="ccache clang"
-            LD="ld.lld${MLGO_FLAGS}"
+            LD=ld.lld
             AR=llvm-ar
             NM=llvm-nm
             OBJCOPY=llvm-objcopy
