@@ -199,82 +199,150 @@ jobs:
             patch -p1 --forward --fuzz=3 < "$KERNEL_SUS_PATCH" || true
           fi
 
-          # Terapkan patch SUSFS ke KernelSU-Next dengan fuzz=0 agar tidak menyisipkan fungsi di dalam fungsi lain
+          # Terapkan patch SUSFS ke KernelSU-Next dengan fuzz=0 lalu selesaikan .rej per-hunk secara presisi
           KSU_SUS_PATCH=$(find susfs4ksu/kernel_patches/KernelSU -maxdepth 1 -name "*susfs*.patch" | head -n 1)
           if [ -n "$KSU_SUS_PATCH" ] && [ -d "KernelSU-Next" ]; then
             echo "[SUSFS] Menerapkan $KSU_SUS_PATCH ke KernelSU-Next (fuzz=0)"
             patch -d KernelSU-Next -p1 --forward --fuzz=0 < "$KSU_SUS_PATCH" || true
 
-            python3 - "$KSU_SUS_PATCH" << 'PYEOF'
-          import re, sys
+            echo "=== ISI REJECT PATCH KERNELSU-NEXT (SEBELUM AUTO-RESOLVE) ==="
+            find KernelSU-Next -name "*.rej" -exec head -n 80 {} + 2>/dev/null || true
+
+            python3 - << 'PYEOF'
+          import re
           from pathlib import Path
 
-          patch_path = Path(sys.argv[1])
-          patch_txt = patch_path.read_text()
           ksu_dir = Path("KernelSU-Next")
 
-          def get_file_hunks(diff_text, target_suffix):
-              blocks = re.split(r'(?=^diff --git )', diff_text, flags=re.M)
-              for b in blocks:
-                  first_line = b.splitlines()[0] if b else ""
-                  if target_suffix in first_line:
-                      return b
-              return ""
+          def parse_hunks(rej_text):
+              hunks = []
+              cur = None
+              for line in rej_text.splitlines():
+                  if line.startswith("@@ "):
+                      if cur:
+                          hunks.append(cur)
+                      cur = {"header": line, "lines": []}
+                  elif cur is not None and not line.startswith(("--- ", "+++ ", "diff ")):
+                      cur["lines"].append(line)
+              if cur:
+                  hunks.append(cur)
+              return hunks
 
-          # 1. Pastikan Kconfig memiliki menu KSU_SUSFS
-          kcfg = ksu_dir / "kernel/Kconfig"
-          if kcfg.exists() and "KSU_SUSFS" not in kcfg.read_text():
-              hunk = get_file_hunks(patch_txt, "kernel/Kconfig")
-              added = [l[1:] for l in hunk.splitlines() if l.startswith("+") and not l.startswith("+++")]
-              if added:
-                  txt = kcfg.read_text()
-                  if "endmenu" in txt:
-                      idx = txt.rfind("endmenu")
-                      txt = txt[:idx] + "\n" + "\n".join(added) + "\n\n" + txt[idx:]
+          def find_anchor_index(file_lines, anchor_lines):
+              anchors = [a.strip() for a in anchor_lines if a.strip()]
+              if not anchors:
+                  return -1
+              for k in range(min(4, len(anchors)), 0, -1):
+                  sub = anchors[-k:]
+                  for i in range(len(file_lines) - k + 1):
+                      if all(file_lines[i + j].strip() == sub[j] for j in range(k)):
+                          return i + k
+              return -1
+
+          def find_after_index(file_lines, after_lines):
+              anchors = [a.strip() for a in after_lines if a.strip()]
+              if not anchors:
+                  return -1
+              for k in range(min(4, len(anchors)), 0, -1):
+                  sub = anchors[:k]
+                  for i in range(len(file_lines) - k + 1):
+                      if all(file_lines[i + j].strip() == sub[j] for j in range(k)):
+                          return i
+              return -1
+
+          for rej_path in sorted(ksu_dir.rglob("*.rej")):
+              target_path = rej_path.with_suffix("")
+              if not target_path.exists():
+                  print(f"[SKIP-REJ] Target {target_path} tidak ada")
+                  rej_path.unlink()
+                  continue
+
+              file_lines = target_path.read_text().splitlines()
+              hunks = parse_hunks(rej_path.read_text())
+
+              for idx, h in enumerate(hunks, 1):
+                  hlines = h["lines"]
+                  plus_indices = [i for i, l in enumerate(hlines) if l.startswith("+")]
+                  if not plus_indices:
+                      continue
+
+                  first_p, last_p = plus_indices[0], plus_indices[-1]
+                  ctx_before = [l[1:] for l in hlines[:first_p] if l.startswith((" ", "-"))]
+                  ctx_after = [l[1:] for l in hlines[last_p + 1:] if l.startswith((" ", "-"))]
+                  added = [l[1:] for l in hlines[first_p:last_p + 1] if l.startswith("+")]
+
+                  # Lewati jika baris inti sudah terpasang
+                  sig_lines = [a.strip() for a in added if a.strip() and not a.strip().startswith(("#", "//", "/*", "*"))]
+                  if sig_lines and all(any(fl.strip() == sl for fl in file_lines) for sl in sig_lines[:2]):
+                      print(f"[OK-REJ] {target_path} hunk #{idx} sudah terpasang")
+                      continue
+
+                  # 1. Hunk #include di bagian atas file
+                  if all(a.strip().startswith(("#include", "#ifdef", "#endif")) or not a.strip() for a in added) and any("#include" in a for a in added):
+                      inc_idx = 0
+                      for i, fl in enumerate(file_lines):
+                          if fl.strip().startswith("#include"):
+                              inc_idx = i + 1
+                      file_lines[inc_idx:inc_idx] = added
+                      print(f"[RESOLVED-REJ] {target_path} hunk #{idx} (#include) disisipkan di baris {inc_idx + 1}")
+                      continue
+
+                  # 2. Hunk Kconfig: sisipkan sebelum endmenu terakhir
+                  if target_path.name == "Kconfig":
+                      end_idx = len(file_lines)
+                      for i in range(len(file_lines) - 1, -1, -1):
+                          if file_lines[i].strip() == "endmenu":
+                              end_idx = i
+                              break
+                      file_lines[end_idx:end_idx] = [""] + added + [""]
+                      print(f"[RESOLVED-REJ] {target_path} hunk #{idx} disisipkan sebelum endmenu")
+                      continue
+
+                  # 3. Hunk header .h: sisipkan sebelum #endif guard terakhir
+                  if target_path.suffix == ".h":
+                      guard_idx = len(file_lines)
+                      for i in range(len(file_lines) - 1, -1, -1):
+                          if file_lines[i].strip().startswith("#endif"):
+                              guard_idx = i
+                              break
+                      file_lines[guard_idx:guard_idx] = [""] + added + [""]
+                      print(f"[RESOLVED-REJ] {target_path} hunk #{idx} disisipkan sebelum #endif guard")
+                      continue
+
+                  # 4. Cocokkan konteks di dalam fungsi / blok
+                  ins_idx = find_anchor_index(file_lines, ctx_before)
+                  if ins_idx == -1:
+                      ins_idx = find_after_index(file_lines, ctx_after)
+
+                  if ins_idx != -1:
+                      file_lines[ins_idx:ins_idx] = added
+                      print(f"[RESOLVED-REJ] {target_path} hunk #{idx} disisipkan via konteks di baris {ins_idx + 1}")
                   else:
-                      txt += "\n" + "\n".join(added) + "\n"
-                  kcfg.write_text(txt)
-                  print("[AUTO-FIX] Menu KSU_SUSFS ditambahkan ke KernelSU-Next/kernel/Kconfig")
+                      # Hanya append ke EOF jika hunk merupakan definisi top-level (tidak diawali indentasi)
+                      non_empty_non_pp = [a for a in added if a.strip() and not a.strip().startswith("#")]
+                      is_top_level = non_empty_non_pp and not non_empty_non_pp[0].startswith((" ", "\t"))
+                      if is_top_level:
+                          file_lines.extend([""] + added)
+                          print(f"[RESOLVED-REJ] {target_path} hunk #{idx} (top-level) ditambahkan di EOF")
+                      else:
+                          print(f"[WARN-REJ] {target_path} hunk #{idx} (indented) anchor tidak ketemu, dilewati agar top-level aman")
 
-          # 2. Pastikan kernel/selinux/selinux.c memiliki include & fungsi susfs_* di top-level (brace depth 0)
+              target_path.write_text("\n".join(file_lines) + "\n")
+              rej_path.unlink()
+
           selinux_c = ksu_dir / "kernel/selinux/selinux.c"
           if selinux_c.exists():
-              stxt = selinux_c.read_text()
-              if "susfs_def.h" not in stxt and Path("include/linux/susfs_def.h").exists():
-                  stxt = "#include <linux/susfs_def.h>\n" + stxt
-              if "susfs_set_init_sid" not in stxt:
-                  hunk = get_file_hunks(patch_txt, "kernel/selinux/selinux.c")
-                  added = [
-                      l[1:] for l in hunk.splitlines()
-                      if l.startswith("+") and not l.startswith("+++") and "#include" not in l
-                  ]
-                  if added:
-                      stxt = stxt.rstrip() + "\n\n" + "\n".join(added) + "\n"
-                      print("[AUTO-FIX] Fungsi SUSFS SELinux ditambahkan di akhir KernelSU-Next/kernel/selinux/selinux.c")
-              selinux_c.write_text(stxt)
-
               depth = 0
-              for lineno, line in enumerate(stxt.splitlines(), 1):
+              for lineno, line in enumerate(selinux_c.read_text().splitlines(), 1):
                   clean = re.sub(r'//.*', '', line)
                   depth += clean.count('{') - clean.count('}')
                   if depth < 0:
                       print(f"[WARN] Brace depth negatif di selinux.c baris {lineno}")
               print(f"[CHECK] Brace depth akhir selinux.c = {depth}")
-
-          # 3. Pastikan kernel/ksu.c memanggil susfs_init()
-          ksu_c = ksu_dir / "kernel/ksu.c"
-          if ksu_c.exists():
-              ktxt = ksu_c.read_text()
-              if "susfs.h" not in ktxt and Path("include/linux/susfs.h").exists():
-                  ktxt = "#include <linux/susfs.h>\n" + ktxt
-              if "susfs_init" not in ktxt and "ksu_core_init" in ktxt:
-                  ktxt = ktxt.replace("ksu_core_init();", "ksu_core_init();\n\tsusfs_init();", 1)
-                  print("[AUTO-FIX] susfs_init() ditambahkan ke KernelSU-Next/kernel/ksu.c")
-              ksu_c.write_text(ktxt)
           PYEOF
           fi
 
-          echo "=== CEK REJECT PATCH SUSFS ==="
+          echo "=== CEK SISA REJECT PATCH SUSFS ==="
           find fs include drivers/kernelsu KernelSU-Next -name "*.rej" -exec head -n 40 {} + 2>/dev/null || true
           rm -rf susfs4ksu
 
