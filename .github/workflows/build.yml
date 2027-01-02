@@ -128,7 +128,7 @@ jobs:
           git config user.email "orionveyra12@users.noreply.github.com"
 
           git remote add aosp https://android.googlesource.com/kernel/common || true
-          git fetch aosp android-4.14-stable --depth=300 || true
+          git fetch aosp deprecated/android-4.14-stable --depth=300 || true
 
           git remote add stable54 https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git || true
           git fetch stable54 linux-5.4.y --depth=150 || true
@@ -147,17 +147,17 @@ jobs:
             fi
           }
 
-          if [ ! -f "kernel/sched/psi.c" ] && git rev-parse --verify aosp/android-4.14-stable >/dev/null 2>&1; then
-            for c in $(git log --reverse --format="%H" aosp/android-4.14-stable -- kernel/sched/psi.c include/linux/psi.h include/linux/psi_types.h); do
+          if [ ! -f "kernel/sched/psi.c" ] && git rev-parse --verify aosp/deprecated/android-4.14-stable >/dev/null 2>&1; then
+            for c in $(git log --reverse --format="%H" aosp/deprecated/android-4.14-stable -- kernel/sched/psi.c include/linux/psi.h include/linux/psi_types.h); do
               safe_pick "$c"
             done
           fi
 
-          if git rev-parse --verify aosp/android-4.14-stable >/dev/null 2>&1; then
-            for c in $(git log --reverse --format="%H" -n 12 aosp/android-4.14-stable -- drivers/android/binder.c drivers/android/binder_alloc.c); do
+          if git rev-parse --verify aosp/deprecated/android-4.14-stable >/dev/null 2>&1; then
+            for c in $(git log --reverse --format="%H" -n 12 aosp/deprecated/android-4.14-stable -- drivers/android/binder.c drivers/android/binder_alloc.c); do
               safe_pick "$c"
             done
-            for c in $(git log --reverse --format="%H" -n 10 aosp/android-4.14-stable -- kernel/sched/cpufreq_schedutil.c); do
+            for c in $(git log --reverse --format="%H" -n 10 aosp/deprecated/android-4.14-stable -- kernel/sched/cpufreq_schedutil.c); do
               safe_pick "$c"
             done
           fi
@@ -311,30 +311,21 @@ jobs:
                   selh.write_text(txt)
                   print("[RESOLVED] kernel/selinux/selinux.h deklarasi SUSFS ditambahkan")
 
-          # 5. Handler khusus kernel/selinux/selinux.c (pisahkan hunk makro/variabel, hunk dalam fungsi, dan hunk fungsi EOF)
+          # 5. Handler khusus kernel/selinux/selinux.c
+          # Hanya gunakan deklarasi makro/variabel top-level yang bersih di atas + fungsi susfs_* di EOF
           if "kernel/selinux/selinux.c" in fallback_blocks:
               selc = ksu_dir / "kernel/selinux/selinux.c"
               if selc.exists():
                   orig_txt = selc.read_text()
                   hunks = parse_hunks(fallback_blocks["kernel/selinux/selinux.c"])
-                  decl_lines = []
-                  inner_lines = []
                   func_lines = []
 
                   for h in hunks:
                       added = [l[1:] for l in h["lines"] if l.startswith("+") and not l.startswith("+++")]
                       joined = "\n".join(added)
-                      non_pp = [l for l in added if l.strip() and not l.strip().startswith("#")]
-
                       if "susfs_set_init_sid" in joined or "susfs_set_zygote_sid" in joined or "susfs_set_sid" in joined:
                           func_lines.extend(added)
-                      elif non_pp and non_pp[0].startswith((" ", "\t")):
-                          # Blok berindentasi untuk di dalam fungsi setup_selinux() — JANGAN pernah ditaruh di top-level
-                          inner_lines.extend(added)
-                      else:
-                          decl_lines.extend(added)
 
-                  # Pastikan deklarasi top-level makro & variabel static selalu bersih dan tidak pernah kosong
                   clean_top = [
                       "#ifdef CONFIG_KSU_SUSFS",
                       "#include <linux/susfs_def.h>",
@@ -352,21 +343,6 @@ jobs:
                       "static u32 susfs_init_sid = 0;",
                       "#endif",
                   ]
-                  # Jika decl_lines dari patch punya definisi ekstra non-indented, sisipkan sebelum #endif
-                  if decl_lines:
-                      extra_decls = [
-                          l for l in decl_lines
-                          if l.strip() and not l.startswith((" ", "\t"))
-                          and not l.strip().startswith(("#ifdef", "#endif", "#include"))
-                          and "KERNEL_SU_DOMAIN" not in l
-                          and "KERNEL_INIT_DOMAIN" not in l
-                          and "KERNEL_ZYGOTE_DOMAIN" not in l
-                          and "susfs_zygote_sid" not in l
-                          and "susfs_ksu_sid" not in l
-                          and "susfs_init_sid" not in l
-                      ]
-                      if extra_decls:
-                          clean_top = clean_top[:-1] + extra_decls + ["#endif"]
 
                   lines = orig_txt.splitlines()
                   last_inc = 0
@@ -378,17 +354,6 @@ jobs:
                       lines[last_inc:last_inc] = [""] + clean_top + [""]
 
                   new_txt = "\n".join(lines).rstrip()
-
-                  # Sisipkan inner_lines hanya jika setup_selinux(const char *domain, ...) ditemukan
-                  if inner_lines and "setup_selinux" in new_txt:
-                      m_fn = re.search(r'void\s+setup_selinux\s*\([^)]*\bdomain\b[^)]*\)\s*\{', new_txt)
-                      if m_fn:
-                          insert_pos = m_fn.end()
-                          candidate = new_txt[:insert_pos] + "\n" + "\n".join(inner_lines) + "\n" + new_txt[insert_pos:]
-                          if brace_depth(candidate) == brace_depth(new_txt):
-                              new_txt = candidate
-                              print("[RESOLVED] Blok SUSFS disisipkan ke dalam setup_selinux()")
-
                   if func_lines and "susfs_set_init_sid" not in new_txt:
                       new_txt += "\n\n" + "\n".join(func_lines) + "\n"
                   else:
@@ -396,6 +361,10 @@ jobs:
 
                   selc.write_text(new_txt)
                   print(f"[RESOLVED] kernel/selinux/selinux.c (brace depth={brace_depth(new_txt)})")
+                  final_lines = new_txt.splitlines()
+                  print("--- selinux.c lines 1..38 ---")
+                  for i, l in enumerate(final_lines[:38], 1):
+                      print(f"{i:3d}: {l}")
 
           # 6. Handler file C lainnya (core_hook.c, sucompat.c, apk_sign.c, rules.c)
           for rel_path, block in fallback_blocks.items():
