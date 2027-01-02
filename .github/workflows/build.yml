@@ -221,7 +221,6 @@ jobs:
                   continue
               rel_path = m.group(2)
 
-              # Uji dry-run pada seluruh hunk file ini terlebih dahulu
               dry = subprocess.run(
                   ["patch", "-d", str(ksu_dir), "-p1", "--dry-run", "--fuzz=0"],
                   input=block,
@@ -312,34 +311,62 @@ jobs:
                   selh.write_text(txt)
                   print("[RESOLVED] kernel/selinux/selinux.h deklarasi SUSFS ditambahkan")
 
-          # 5. Handler khusus kernel/selinux/selinux.c (top declarations + bottom top-level functions)
+          # 5. Handler khusus kernel/selinux/selinux.c (pisahkan hunk makro/variabel, hunk dalam fungsi, dan hunk fungsi EOF)
           if "kernel/selinux/selinux.c" in fallback_blocks:
               selc = ksu_dir / "kernel/selinux/selinux.c"
               if selc.exists():
                   orig_txt = selc.read_text()
                   hunks = parse_hunks(fallback_blocks["kernel/selinux/selinux.c"])
-                  top_lines = []
-                  bottom_lines = []
+                  decl_lines = []
+                  inner_lines = []
+                  func_lines = []
 
                   for h in hunks:
                       added = [l[1:] for l in h["lines"] if l.startswith("+") and not l.startswith("+++")]
                       joined = "\n".join(added)
-                      if "susfs_set_init_sid" in joined or "susfs_set_zygote_sid" in joined or "susfs_set_sid" in joined:
-                          bottom_lines.extend(added)
-                      else:
-                          top_lines.extend(added)
+                      non_pp = [l for l in added if l.strip() and not l.strip().startswith("#")]
 
-                  if not top_lines:
-                      top_lines = [
-                          "#ifdef CONFIG_KSU_SUSFS",
-                          "#include <linux/susfs_def.h>",
-                          '#define KERNEL_INIT_DOMAIN "u:r:init:s0"',
-                          '#define KERNEL_ZYGOTE_DOMAIN "u:r:zygote:s0"',
-                          "static u32 susfs_zygote_sid = 0;",
-                          "static u32 susfs_ksu_sid = 0;",
-                          "static u32 susfs_init_sid = 0;",
-                          "#endif",
+                      if "susfs_set_init_sid" in joined or "susfs_set_zygote_sid" in joined or "susfs_set_sid" in joined:
+                          func_lines.extend(added)
+                      elif non_pp and non_pp[0].startswith((" ", "\t")):
+                          # Blok berindentasi untuk di dalam fungsi setup_selinux() — JANGAN pernah ditaruh di top-level
+                          inner_lines.extend(added)
+                      else:
+                          decl_lines.extend(added)
+
+                  # Pastikan deklarasi top-level makro & variabel static selalu bersih dan tidak pernah kosong
+                  clean_top = [
+                      "#ifdef CONFIG_KSU_SUSFS",
+                      "#include <linux/susfs_def.h>",
+                      "#ifndef KERNEL_SU_DOMAIN",
+                      '#define KERNEL_SU_DOMAIN "u:r:su:s0"',
+                      "#endif",
+                      "#ifndef KERNEL_INIT_DOMAIN",
+                      '#define KERNEL_INIT_DOMAIN "u:r:init:s0"',
+                      "#endif",
+                      "#ifndef KERNEL_ZYGOTE_DOMAIN",
+                      '#define KERNEL_ZYGOTE_DOMAIN "u:r:zygote:s0"',
+                      "#endif",
+                      "static u32 susfs_zygote_sid = 0;",
+                      "static u32 susfs_ksu_sid = 0;",
+                      "static u32 susfs_init_sid = 0;",
+                      "#endif",
+                  ]
+                  # Jika decl_lines dari patch punya definisi ekstra non-indented, sisipkan sebelum #endif
+                  if decl_lines:
+                      extra_decls = [
+                          l for l in decl_lines
+                          if l.strip() and not l.startswith((" ", "\t"))
+                          and not l.strip().startswith(("#ifdef", "#endif", "#include"))
+                          and "KERNEL_SU_DOMAIN" not in l
+                          and "KERNEL_INIT_DOMAIN" not in l
+                          and "KERNEL_ZYGOTE_DOMAIN" not in l
+                          and "susfs_zygote_sid" not in l
+                          and "susfs_ksu_sid" not in l
+                          and "susfs_init_sid" not in l
                       ]
+                      if extra_decls:
+                          clean_top = clean_top[:-1] + extra_decls + ["#endif"]
 
                   lines = orig_txt.splitlines()
                   last_inc = 0
@@ -348,18 +375,29 @@ jobs:
                           last_inc = idx + 1
 
                   if "susfs_init_sid" not in orig_txt:
-                      lines[last_inc:last_inc] = [""] + top_lines + [""]
+                      lines[last_inc:last_inc] = [""] + clean_top + [""]
 
                   new_txt = "\n".join(lines).rstrip()
-                  if bottom_lines and "susfs_set_init_sid" not in new_txt:
-                      new_txt += "\n\n" + "\n".join(bottom_lines) + "\n"
+
+                  # Sisipkan inner_lines hanya jika setup_selinux(const char *domain, ...) ditemukan
+                  if inner_lines and "setup_selinux" in new_txt:
+                      m_fn = re.search(r'void\s+setup_selinux\s*\([^)]*\bdomain\b[^)]*\)\s*\{', new_txt)
+                      if m_fn:
+                          insert_pos = m_fn.end()
+                          candidate = new_txt[:insert_pos] + "\n" + "\n".join(inner_lines) + "\n" + new_txt[insert_pos:]
+                          if brace_depth(candidate) == brace_depth(new_txt):
+                              new_txt = candidate
+                              print("[RESOLVED] Blok SUSFS disisipkan ke dalam setup_selinux()")
+
+                  if func_lines and "susfs_set_init_sid" not in new_txt:
+                      new_txt += "\n\n" + "\n".join(func_lines) + "\n"
                   else:
                       new_txt += "\n"
 
                   selc.write_text(new_txt)
                   print(f"[RESOLVED] kernel/selinux/selinux.c (brace depth={brace_depth(new_txt)})")
 
-          # 6. Handler file C lainnya (core_hook.c, sucompat.c, apk_sign.c) dengan pencocokan konteks & cek brace depth
+          # 6. Handler file C lainnya (core_hook.c, sucompat.c, apk_sign.c, rules.c)
           for rel_path, block in fallback_blocks.items():
               if rel_path in ("kernel/Kconfig", "kernel/Makefile", "kernel/ksu.c", "kernel/selinux/selinux.h", "kernel/selinux/selinux.c"):
                   continue
@@ -382,7 +420,6 @@ jobs:
                   ctx_after = [l[1:].strip() for l in hlines[lp + 1:] if l.startswith((" ", "-")) and l[1:].strip()]
                   added = [l[1:] for l in hlines[fp:lp + 1] if l.startswith("+")]
 
-                  # Hunk #include
                   if any("#include" in a for a in added) and all(a.strip().startswith(("#include", "#ifdef", "#endif")) or not a.strip() for a in added):
                       inc_pos = 0
                       for idx, fl in enumerate(file_lines):
@@ -392,7 +429,6 @@ jobs:
                       print(f"[RESOLVED] {rel_path} hunk #{h_idx} (#include)")
                       continue
 
-                  # Cocokkan minimal 2 baris konteks berturut-turut agar tidak salah posisi
                   matched_pos = -1
                   if len(ctx_before) >= 2:
                       for k in range(min(5, len(ctx_before)), 1, -1):
